@@ -10,16 +10,12 @@ def build_report(
     topic: str,
     summary: ResearchSummary,
     summary_paper_ids: list[UUID],
-    analysis: ResearchGapAnalysis,
+    analysis: ResearchGapAnalysis | None,
     papers: list[ResearchPaper],
 ) -> str:
-    approved = [
-        gap for gap in analysis.gaps
-        if gap.get("review_status") == "approved"
-    ]
-    if not approved:
-        raise ValueError("Approve at least one gap before generating a report")
-    selected_ids = set(analysis.selected_paper_ids)
+    gaps = analysis.gaps if analysis is not None else []
+    approved = [gap for gap in gaps if gap.get("review_status") == "approved"]
+    selected_ids = set(analysis.selected_paper_ids) if analysis is not None else set()
     if any(
         paper_id not in selected_ids
         for gap in approved
@@ -57,9 +53,13 @@ def build_report(
         )
         + ".",
         "",
-        "## Reviewed research gaps",
-        "",
     ]
+    if analysis is not None:
+        if approved:
+            lines.extend(["## Reviewed research gaps", ""])
+        else:
+            gap_note = "No gaps were approved." if gaps else "No gaps identified."
+            lines.extend(["## Research gaps", "", gap_note, ""])
 
     for number, gap in enumerate(approved, start=1):
         citations = ", ".join(
@@ -101,7 +101,10 @@ def build_report(
         "",
         "## Scope",
         "",
-        "This report is based on paper abstracts. The gaps are reviewed "
-        "proposals, not proof of absence in the wider literature.",
+        "This report is based on paper abstracts.",
     ])
+    if approved:
+        lines[-1] += (
+            " The gaps are reviewed proposals, not proof of absence in the wider literature."
+        )
     return "\n".join(lines)
