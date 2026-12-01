@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 import pytest
 from uuid import uuid4
 
@@ -170,7 +170,7 @@ def test_list_job_papers_paginates_in_id_order(client, monkeypatch):
         page = client.get(path, params={"skip": skip, "limit": 2})
         assert page.status_code == 200, page.text
         assert [paper["id"] for paper in page.json()] == expected_ids[skip : skip + 2]
-def test_search_returns_502_when_both_providers_fail(client, monkeypatch):
+def test_search_can_retry_after_both_providers_fail(client, monkeypatch):
     arxiv_search = AsyncMock(side_effect=ArxivAPIError("arXiv unavailable"))
     scholar_search = AsyncMock(
         side_effect=SemanticScholarAPIError("Semantic Scholar unavailable")
@@ -181,7 +181,8 @@ def test_search_returns_502_when_both_providers_fail(client, monkeypatch):
     topic = "Solar forecasting"
     job = client.post("/research-jobs", json={"topic": topic})
     assert job.status_code == 201, job.text
-    path = f"/research-jobs/{job.json()['id']}/papers"
+    job_path = f"/research-jobs/{job.json()['id']}"
+    path = f"{job_path}/papers"
 
     response = client.post(f"{path}:search", json={"max_results": 2})
 
@@ -193,6 +194,85 @@ def test_search_returns_502_when_both_providers_fail(client, monkeypatch):
     listing = client.get(path)
     assert listing.status_code == 200, listing.text
     assert listing.json() == []
+
+    assert client.get(job_path).json()["status"] == "PENDING"
+
+    paper = ArxivPaper(
+        external_id="2501.00002",
+        title="Solar forecasting",
+        abstract="A study of solar irradiance forecasts.",
+        authors=["Alice"],
+        published_date=None,
+        paper_url="https://arxiv.org/abs/2501.00002",
+        pdf_url=None,
+        doi=None,
+    )
+    arxiv_search.side_effect = None
+    arxiv_search.return_value = [paper]
+
+    retry = client.post(f"{path}:search", json={"max_results": 2})
+    assert retry.status_code == 200, retry.text
+    assert [result["external_id"] for result in retry.json()] == [paper.external_id]
+    assert client.get(path).json() == retry.json()
+    assert client.get(job_path).json()["status"] == "RUNNING"
+
+
+def test_summary_retry_preserves_saved_summary(client, monkeypatch, db_session):
+    from uuid import UUID
+
+    from app.services.llm_exceptions import LLMProviderError
+    from app.services.llm_service import LLMService
+
+    job = client.post("/research-jobs", json={"topic": "Solar forecasting"})
+    assert job.status_code == 201, job.text
+    job_id = UUID(job.json()["id"])
+    path = f"/research-jobs/{job_id}"
+    paper = ResearchPaper(
+        source="arxiv",
+        external_id="summary-retry",
+        title="Solar monitoring",
+        abstract="Cloud cover affects irradiance.",
+        authors=[],
+    )
+    db_session.add(paper)
+    db_session.flush()
+    PaperService.link_papers_to_job(db_session, job_id, [paper])
+    db_session.commit()
+
+    generate = Mock(side_effect=[
+        "Original summary.",
+        LLMProviderError("Provider temporarily unavailable"),
+        "Retried summary.",
+    ])
+    monkeypatch.setattr(LLMService, "__init__", lambda self: None)
+    monkeypatch.setattr(LLMService, "generate", generate)
+
+    payload = {"paper_ids": [str(paper.id)]}
+    first = client.post(f"{path}/papers:generate-summary", json=payload)
+    assert first.status_code == 200, first.text
+    saved = client.get(f"{path}/summaries")
+    assert saved.status_code == 200, saved.text
+    original = saved.json()
+    assert len(original) == 1
+    assert original[0]["summary"] == "Original summary."
+    assert original[0]["paper_ids"] == payload["paper_ids"]
+
+    failure = client.post(f"{path}/papers:generate-summary", json=payload)
+    assert failure.status_code == 502, failure.text
+    assert client.get(f"{path}/summaries").json() == original
+
+    retry = client.post(f"{path}/papers:generate-summary", json=payload)
+    assert retry.status_code == 200, retry.text
+    summaries = client.get(f"{path}/summaries").json()
+    assert len(summaries) == 2
+    assert original[0] in summaries
+    assert any(
+        row["summary"] == "Retried summary."
+        and row["paper_ids"] == payload["paper_ids"]
+        for row in summaries
+    )
+
+
 def test_summary_uses_only_papers_linked_to_requested_job(client, monkeypatch,db_session):
     from app.services.llm_service import LLMService
     from uuid import UUID

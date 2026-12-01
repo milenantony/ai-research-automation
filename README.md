@@ -1,30 +1,65 @@
-# AI Research Automation System
+# PaperX
 
-An AI-powered academic research assistant designed to discover research papers,
-extract insights, compare findings, identify potential research gaps, and
-generate evidence-based reports.
+PaperX is an academic research workspace for discovering papers, summarizing selected abstracts, reviewing evidence-backed research gaps, and exporting cited reports as PDFs.
 
-## Planned Technologies
+## Local setup on Windows
 
-- Python
-- FastAPI
-- React
-- PostgreSQL
-- Retrieval-Augmented Generation (RAG)
-- LLM APIs
-- Vector search
-- AI agent orchestration
+Install Python 3.13, Node.js 24, and PostgreSQL with the pgvector extension available. Create a PostgreSQL database and obtain a Gemini API key. Run these commands in Windows CMD from the repository root.
 
-## Project Status
+### Backend
 
-Currently in the architecture and technology-learning phase.
+```cmd
+cd backend
+py -3.13 -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install -r requirements-py313-lock.txt
+copy .env.example .env
+```
 
-## Development Approach
+Set `DATABASE_URL` and `GEMINI_API_KEY` in `backend/.env`. Set `GEMINI_MODEL` to a model available to your Gemini account. Keep credentials in the local environment file.
 
-The project will be developed incrementally through connected learning projects,
-documented design decisions, automated tests, and meaningful Git commits.
+```cmd
+set "PSYCOPG_IMPL=python"
+python -m alembic upgrade head
+```
 
-## Reliability
+Apply [the passage retrieval SQL](backend/sql/enable_passage_retrieval.sql) to the same database after migrations to enable semantic retrieval. Run it with a database role that can enable pgvector and create the passage table. For example, with a local database named `ai_research`:
 
-The system aims to validate generated claims against retrieved academic evidence
-and identify unsupported conclusions for revision or human review.
+```cmd
+psql -h localhost -U YOUR_DB_USER -d ai_research -v ON_ERROR_STOP=1 -f sql\enable_passage_retrieval.sql
+```
+
+Start the API and leave the terminal running.
+
+```cmd
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+### Frontend
+
+In a second CMD window, from the repository root:
+
+```cmd
+cd frontend
+npm ci
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+Open [the local workspace](http://127.0.0.1:5173/#/workspace) and sign in.
+
+## Demo walkthrough
+
+1. Create a research job such as **Solar irradiance forecasting** and search for papers.
+2. Select papers with abstracts and generate a summary.
+3. Optionally analyze gaps and approve any proposals to include.
+4. Generate the report, refresh the job page to confirm it reloads, and use **Save report as PDF** to open the browser print dialog.
+
+A saved summary can produce a report even when no gap analysis exists or no gaps were approved. Paper discovery can use arXiv when Semantic Scholar is unavailable.
+
+## Verification
+
+For backend tests, create `backend/.env.test` with a `DATABASE_URL` for a dedicated test database. From `backend`, with the virtual environment active, run `python -m pytest -q`. To run the optional pgvector integration test, provision passage storage in the test database and set `PAPERX_TEST_PGVECTOR=1`.
+
+From `frontend`, use `npm run lint` and `npm run build`. GitHub Actions checks pgvector retrieval, report reload, and browser PDF output.
+
+See the [system architecture](docs/architecture/system-architecture.md) for the design and workflow.

@@ -438,15 +438,6 @@ async def search_research_job_papers(
 
     try:
         topic = job.topic
-        db.execute(
-            update(ResearchJob)
-            .where(
-                ResearchJob.id == job_id,
-                ResearchJob.status == ResearchJobStatus.PENDING.value,
-            )
-            .values(status=ResearchJobStatus.RUNNING.value)
-        )
-        db.commit()
 
         search_query = topic
         if request.refine_query:
@@ -456,6 +447,14 @@ async def search_research_job_papers(
             db=db,
             topic=search_query,
             max_results=request.max_results,
+        )
+        db.execute(
+            update(ResearchJob)
+            .where(
+                ResearchJob.id == job_id,
+                ResearchJob.status == ResearchJobStatus.PENDING.value,
+            )
+            .values(status=ResearchJobStatus.RUNNING.value)
         )
         unique_papers = {paper.id: paper for paper in papers}
         PaperService.link_papers_to_job(db, job_id, unique_papers.values())
