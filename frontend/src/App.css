@@ -1127,12 +1127,80 @@ body:has(.home) { margin: 0; }
 }
 
 
-.account-panel {
-  width: min(100%, 440px);
-  margin: 4rem auto;
+.app .header .workspace-sign-out {
+  justify-self: end;
+  width: auto;
+  min-height: 44px;
+  padding-inline: 16px;
+}
+
+@media screen {
+  .papers > .printable-report + ul {
+    margin-block-start: clamp(1.5rem, 4vw, 2.5rem);
+  }
+}
+
+.app .account-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  width: min(100%, 940px);
+  margin: clamp(2rem, 7vw, 5rem) auto;
+  padding: 0;
+  overflow: hidden;
+}
+
+.account-art {
+  position: relative;
+  background: #e9dccc;
+}
+
+.account-art img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.account-content {
+  align-self: center;
+  padding: clamp(1.5rem, 5vw, 3.25rem);
+}
+
+.account-content h1 {
+  margin: 0;
+  font-size: clamp(2rem, 4vw, 3rem);
+  line-height: 1.08;
+}
+
+.account-intro {
+  margin: .75rem 0 1.75rem;
+  color: var(--paperx-muted);
 }
 
 .account-panel .create-form {
   display: grid;
-  gap: 0.75rem;
+  gap: .75rem;
+}
+
+.account-panel .create-form input {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.app .account-panel .account-switch {
+  background: transparent;
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
+
+@media (max-width: 680px) {
+  .app .account-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-art {
+    min-height: clamp(120px, 32vw, 210px);
+  }
 }
