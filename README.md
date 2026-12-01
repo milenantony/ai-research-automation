@@ -12,9 +12,11 @@ Install Python 3.13, Node.js 24, and PostgreSQL with the pgvector extension avai
 cd backend
 py -3.13 -m venv .venv
 .venv\Scripts\activate.bat
-python -m pip install -r requirements-py313-lock.txt
+python -m pip install -r requirements.txt
 copy .env.example .env
 ```
+
+If `py` is unavailable, run the installed Python 3.13 executable with `-m venv .venv`.
 
 Set `DATABASE_URL` and `GEMINI_API_KEY` in `backend/.env`. Set `GEMINI_MODEL` to a model available to your Gemini account. Keep credentials in the local environment file.
 
