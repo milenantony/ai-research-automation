@@ -2,6 +2,33 @@
 
 PaperX is an academic research workspace for discovering papers, summarizing selected abstracts, reviewing evidence-backed research gaps, and exporting cited reports as PDFs.
 
+## Demo
+
+1. Open a research job such as **Solar power forecasting** and choose **Find papers**.
+2. Select two papers and generate a summary. Run gap analysis on the same selection.
+3. Review the proposed gap and its supporting quote, then approve it and generate the report.
+4. Refresh the job to load the saved report, then choose **Save report as PDF**. The export includes the approved gap, abstract quote, and references.
+
+The report also works when no gaps were identified or approved.
+
+## How it works
+
+```mermaid
+flowchart LR
+    UI[React workspace] --> API[FastAPI]
+    API --> Search[arXiv and Semantic Scholar]
+    Search --> DB[(PostgreSQL and pgvector)]
+    API --> RAG[Rank selected abstracts]
+    DB --> RAG
+    RAG --> AI[Gemini extracts cited insights]
+    AI --> Gap[Gap analysis and quote validation]
+    Gap --> Review[Human gap review]
+    Review --> PDF[Cited report and PDF export]
+```
+
+The retrieval unit is one paper abstract. PaperX embeds the research question and abstracts, uses cosine similarity to retrieve evidence, and verifies exact quotes before passing insights to the gap-analysis agent.
+
+
 ## Local setup on Windows
 
 Install Python 3.13, Node.js 24, and PostgreSQL with the pgvector extension available. Create a PostgreSQL database and obtain a Gemini API key. Run these commands in Windows CMD from the repository root.
@@ -50,15 +77,6 @@ npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
 Open [the local workspace](http://127.0.0.1:5173/#/workspace) and sign in.
-
-## Demo walkthrough
-
-1. Create a research job such as **Solar irradiance forecasting** and search for papers.
-2. Select papers with abstracts and generate a summary.
-3. Optionally analyze gaps and approve any proposals to include.
-4. Generate the report, refresh the job page to confirm it reloads, and use **Save report as PDF** to open the browser print dialog.
-
-A saved summary can produce a report even when no gap analysis exists or no gaps were approved. Paper discovery can use arXiv when Semantic Scholar is unavailable.
 
 ## Verification
 
