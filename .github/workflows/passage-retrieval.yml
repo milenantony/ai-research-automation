@@ -52,6 +52,8 @@ jobs:
           printf 'DATABASE_URL=%s\n' "$DATABASE_URL" > .env.test
           python -m alembic upgrade head
           docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U paperx -d paperx_test < sql/enable_passage_retrieval.sql
+      - name: Verify paper search and summary recovery
+        run: python -m pytest -q tests/test_research_job_papers_api.py
       - name: Verify pgvector through saved report
         env:
           PAPERX_REPORT_FIXTURE: ${{ runner.temp }}/paperx-report.json
