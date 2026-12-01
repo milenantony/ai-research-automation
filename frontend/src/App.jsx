@@ -270,7 +270,7 @@ useEffect(() => {
   async function generateReport(jobId) {
     const summary = summaryByJob[jobId]
     const analysis = analysisByJob[jobId]
-    if (!summary?.id || !analysis?.id) return
+    if (!summary?.id) return
 
     setGeneratingReportJob(jobId)
     setError('')
@@ -281,7 +281,7 @@ useEffect(() => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           summary_id: summary.id,
-          gap_analysis_id: analysis.id,
+          gap_analysis_id: analysis?.id ?? null,
         }),
       })
 
@@ -713,15 +713,10 @@ if (!route.startsWith('#/workspace')) {
                         <ResearchMarkdown>{summaryByJob[job.id].summary}</ResearchMarkdown>
                       </section>
                     )}
-                    {summaryByJob[job.id] && analysisByJob[job.id] && (
+                    {summaryByJob[job.id] && (
                       <button className="report-generate"
                         type="button"
-                        disabled={
-                          generatingReportJob === job.id ||
-                          !analysisByJob[job.id].gaps.some(
-                            (gap) => gap.review_status === 'approved',
-                          )
-                        }
+                        disabled={generatingReportJob === job.id}
                         onClick={() => generateReport(job.id)}
                       >
                         {generatingReportJob === job.id ? 'Generating report…' : 'Generate report'}

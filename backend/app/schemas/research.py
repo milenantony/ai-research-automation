@@ -91,12 +91,12 @@ class GapReviewRequest(BaseModel):
     review_status: Literal["approved", "rejected"]
 class ReportRequest(BaseModel):
     summary_id: UUID
-    gap_analysis_id: UUID
+    gap_analysis_id: UUID | None = None
 
 class ReportResponse(BaseModel):
     job_id: UUID
     summary_id: UUID
-    gap_analysis_id: UUID
+    gap_analysis_id: UUID | None
     report: str
 class ResearchPaperResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)

@@ -781,17 +781,25 @@ def generate_research_report(
                 ResearchSummary.job_id == job_id,
             )
         )
-        analysis = db.scalar(
-            select(ResearchGapAnalysis).where(
-                ResearchGapAnalysis.id == request.gap_analysis_id,
-                ResearchGapAnalysis.job_id == job_id,
-            )
-        )
-        if summary is None or analysis is None:
+        if summary is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Saved summary or gap analysis not found for this job",
+                detail="Saved summary not found for this job",
             )
+
+        analysis = None
+        if request.gap_analysis_id is not None:
+            analysis = db.scalar(
+                select(ResearchGapAnalysis).where(
+                    ResearchGapAnalysis.id == request.gap_analysis_id,
+                    ResearchGapAnalysis.job_id == job_id,
+                )
+            )
+            if analysis is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Saved gap analysis not found for this job",
+                )
 
         summary_paper_ids = db.scalars(
             select(research_summary_papers.c.paper_id)
@@ -825,7 +833,7 @@ def generate_research_report(
     return ReportResponse(
         job_id=job_id,
         summary_id=summary.id,
-        gap_analysis_id=analysis.id,
+        gap_analysis_id=request.gap_analysis_id,
         report=report,
     )
 @router.get("/{job_id}/reports/latest")
