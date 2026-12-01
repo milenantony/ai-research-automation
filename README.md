@@ -31,6 +31,8 @@ Apply [the passage retrieval SQL](backend/sql/enable_passage_retrieval.sql) to t
 psql -h localhost -U YOUR_DB_USER -d ai_research -v ON_ERROR_STOP=1 -f sql\enable_passage_retrieval.sql
 ```
 
+On Windows, PostgreSQL with pgvector can also run in WSL while the API stays on Windows. Set the host and port in `DATABASE_URL` to the address reachable from Windows. If the application role cannot enable pgvector, have the PostgreSQL administrator run `CREATE EXTENSION vector` in the application database first, then apply the SQL script as the application role.
+
 Start the API and leave the terminal running.
 
 ```cmd
