@@ -542,7 +542,7 @@ if (!route.startsWith('#/workspace')) {
       <header className="header">
         <span className="brand"><span className="brand-mark" aria-hidden="true">X</span>PaperX</span>
         <a className="workspace-home-link" href="#">Home</a>
-        <button type="button" onClick={onSignOut}>Sign out</button>
+        <button className="workspace-sign-out" type="button" onClick={onSignOut}>Sign out</button>
       </header>
       {sessionError && <p role="alert">{sessionError}</p>}
 
