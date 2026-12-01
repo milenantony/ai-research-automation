@@ -2,6 +2,8 @@
 
 PaperX is an academic research workspace for discovering papers, summarizing selected abstracts, reviewing evidence-backed research gaps, and exporting cited reports as PDFs.
 
+![PaperX report showing a reviewed research gap, supporting quote, and references](docs/images/paperx-report.png)
+
 ## Demo
 
 1. Open a research job such as **Solar power forecasting** and choose **Find papers**.
