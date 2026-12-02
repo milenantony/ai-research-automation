@@ -70,9 +70,11 @@ jobs:
           sudo apt-get install -y poppler-utils
           node tests/report-pdf.mjs "$RUNNER_TEMP/paperx-report.json" "$RUNNER_TEMP/paperx-report.pdf"
           pdftotext -layout "$RUNNER_TEMP/paperx-report.pdf" "$RUNNER_TEMP/paperx-report.txt"
-          python - "$RUNNER_TEMP/paperx-report.txt" <<'PY'
+          python - "$RUNNER_TEMP/paperx-report.txt" "$RUNNER_TEMP/paperx-report.pdf" <<'PY'
           import sys
           from pathlib import Path
+
+          from pypdf import PdfReader
 
           pages = Path(sys.argv[1]).read_text(encoding="utf-8").split(chr(12))
           assert "Research Report" in pages[0]
@@ -82,7 +84,15 @@ jobs:
           assert "Assess transfer to other imagery sources." in reviewed_section
           assert "solar forecasts from satellite imagery" in reviewed_section
           assert "10.1234/solar" in reviewed_section
+          assert "PDF page 7" in reviewed_section
           all_text = " ".join(" ".join(pages).split())
           assert "Rejected control gap." not in all_text
           assert "Save report as PDF" not in all_text
+          links = [
+              action.get("/URI")
+              for page in PdfReader(sys.argv[2]).pages
+              for annotation in page.get("/Annots", [])
+              if (action := annotation.get_object().get("/A"))
+          ]
+          assert "https://arxiv.org/pdf/1706.03762#page=7" in links
           PY

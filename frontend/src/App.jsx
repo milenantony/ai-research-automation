@@ -9,6 +9,14 @@ const markdownComponents = {
   h2: ({ children }) => (
     <h2 className={children === 'Reviewed research gaps' ? 'reviewed-gaps-heading' : undefined}>{children}</h2>
   ),
+  a: ({ href, children }) => {
+    const sourcePage = /^https:\/\/.+#page=\d+$/.test(href ?? '')
+    return (
+      <a href={href} target={sourcePage ? '_blank' : undefined} rel={sourcePage ? 'noreferrer' : undefined}>
+        {children}
+      </a>
+    )
+  },
   table: ({ children }) => (
     <div className="markdown-table">
       <table>{children}</table>
@@ -63,6 +71,19 @@ function ListPagination({ page, count, onChange, label }) {
 function pageItems(items, page) {
   const start = (page - 1) * itemsPerPage
   return items.slice(start, start + itemsPerPage)
+}
+
+const pdfStatusLabels = {
+  no_pdf: 'No PDF link',
+  not_checked: 'PDF not yet checked',
+  ready: 'Full text ready',
+  unavailable: 'PDF text unavailable',
+}
+
+const pdfActionLabels = {
+  not_checked: 'Check PDF',
+  ready: 'Refresh PDF',
+  unavailable: 'Retry PDF',
 }
 
 const jobStatusLabels = {
@@ -136,6 +157,7 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
   const [searchingJob, setSearchingJob] = useState(null)
   const [emptySearchByJob, setEmptySearchByJob] = useState({})
   const [analyzingJob, setAnalyzingJob] = useState(null)
+  const [checkingPdf, setCheckingPdf] = useState(null)
   const [analysisByJob, setAnalysisByJob] = useState({})
   const [reportByJob, setReportByJob] = useState({})
   const [generatingReportJob, setGeneratingReportJob] = useState(null)
@@ -333,6 +355,29 @@ useEffect(() => {
       setError(err.message)
     }
   }
+  async function refreshJobPapers(jobId) {
+    const papers = await fetchAllPages('/research-jobs/' + jobId + '/papers', 'Could not load the saved papers.')
+    setPapersByJob((previous) => ({ ...previous, [jobId]: papers }))
+  }
+
+  async function checkPaperPdf(jobId, paperId) {
+    setCheckingPdf(paperId)
+    setError('')
+    try {
+      const response = await fetch(`/research-jobs/${jobId}/papers/${paperId}/pdf:retry`, { method: 'POST' })
+      const paper = await response.json()
+      if (!response.ok) throw new Error(paper.detail || 'Could not check PDF.')
+      setPapersByJob((previous) => ({
+        ...previous,
+        [jobId]: (previous[jobId] ?? []).map((savedPaper) => savedPaper.id === paperId ? paper : savedPaper),
+      }))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setCheckingPdf(null)
+    }
+  }
+
   async function analyzeGaps(jobId) {
     const paperIds = selectedPapersByJob[jobId] || []
     if (paperIds.length === 0) return
@@ -352,9 +397,11 @@ useEffect(() => {
         throw new Error(result.detail || 'Gap analysis failed.')
       }
 
-      await loadLatestAnalysis(jobId)    } catch (err) {
+      await loadLatestAnalysis(jobId)
+    } catch (err) {
       setError(err.message)
     } finally {
+      await refreshJobPapers(jobId).catch((err) => setError((current) => current || err.message))
       setAnalyzingJob(null)
     }
   }
@@ -422,9 +469,8 @@ useEffect(() => {
     }
 
     const results = await response.json()
-    const papers = await fetchAllPages('/research-jobs/' + jobId + '/papers', 'Could not load the saved papers.')
+    await refreshJobPapers(jobId)
     setEmptySearchByJob((previous) => ({ ...previous, [jobId]: results.length === 0 }))
-    setPapersByJob((previous) => ({ ...previous, [jobId]: papers }))
   } catch (err) {
     setError(err.message)
   } finally {
@@ -516,7 +562,7 @@ if (!route.startsWith('#/workspace')) {
             </div>
           </div>
           <div className="home-footer-bottom">
-            <p>Reports use selected paper abstracts. Check the original sources before citing findings.</p>
+            <p>Summaries use selected paper abstracts. Reviewed gaps can cite exact PDF pages when full text is available.</p>
             <a href="#home">Back to top <span aria-hidden="true">↑</span></a>
           </div>
         </div>
@@ -667,7 +713,7 @@ if (!route.startsWith('#/workspace')) {
                       type="button"
                       disabled={
                         !(selectedPapersByJob[job.id] || []).length ||
-                        analyzingJob === job.id
+                        analyzingJob === job.id || checkingPdf !== null
                       }
                       onClick={() => analyzeGaps(job.id)}
                     >
@@ -691,6 +737,13 @@ if (!route.startsWith('#/workspace')) {
                                       <strong>{insight.title}</strong>
                                       <p>{insight.claim}</p>
                                       <blockquote>{insight.evidence_quote}</blockquote>
+                                      {insight.page_number ? (
+                                        insight.source_page_url ? (
+                                          <a href={insight.source_page_url} target="_blank" rel="noreferrer">
+                                            PDF page {insight.page_number}
+                                          </a>
+                                        ) : <span>PDF page {insight.page_number}</span>
+                                      ) : <span>Abstract quote</span>}
                                     </li>
                                   ))}
                                 </ul>
@@ -738,12 +791,17 @@ if (!route.startsWith('#/workspace')) {
                     ) : (
                       <>
                       <ul>
-                        {pageItems(papersByJob[job.id], Math.min(paperPage, Math.ceil(papersByJob[job.id].length / itemsPerPage))).map((paper) => (
+                        {pageItems(papersByJob[job.id], Math.min(paperPage, Math.ceil(papersByJob[job.id].length / itemsPerPage))).map((paper) => {
+                          const selected = (selectedPapersByJob[job.id] || []).includes(paper.id)
+                          const pdfStatus = paper.pdf_ingestion_status ?? (paper.pdf_url ? 'not_checked' : 'no_pdf')
+                          const checking = checkingPdf === paper.id ||
+                            (analyzingJob === job.id && selected && pdfStatus === 'not_checked')
+                          return (
                           <li key={paper.id}>
                             <label className="paper-choice">
                               <input
                                 type="checkbox"
-                                checked={(selectedPapersByJob[job.id] || []).includes(paper.id)}
+                                checked={selected}
                                 onChange={() => togglePaper(job.id, paper.id)}
                               />
                               <strong>{paper.title}</strong>
@@ -753,9 +811,26 @@ if (!route.startsWith('#/workspace')) {
                                 View paper
                               </a>
                             )}
+                            <div className="paper-pdf">
+                              <span role="status">
+                                {checking ? 'Checking PDF…' : pdfStatusLabels[pdfStatus]}
+                                {!checking && paper.abstract && (pdfStatus === 'no_pdf' || pdfStatus === 'unavailable') &&
+                                  ' · Abstract fallback'}
+                              </span>
+                              {pdfActionLabels[pdfStatus] && (
+                                <button
+                                  type="button"
+                                  disabled={checkingPdf !== null || analyzingJob === job.id}
+                                  onClick={() => checkPaperPdf(job.id, paper.id)}
+                                >
+                                  {pdfActionLabels[pdfStatus]}
+                                </button>
+                              )}
+                            </div>
                             {paper.abstract && <details className="paper-abstract"><summary>Read abstract</summary><p>{paper.abstract}</p></details>}
                           </li>
-                        ))}
+                          )
+                        })}
                       </ul>
                       <ListPagination page={Math.min(paperPage, Math.ceil(papersByJob[job.id].length / itemsPerPage))} count={papersByJob[job.id].length} onChange={setPaperPage} label="Saved papers pages" />
                       </>

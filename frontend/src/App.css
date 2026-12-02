@@ -226,6 +226,14 @@
   margin: 0;
   line-height: 1.5;
 }
+.paper-pdf {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
 .paper-choice {
   display: flex;
   align-items: flex-start;

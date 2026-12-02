@@ -94,6 +94,9 @@ async def test_insight_backed_gap_response(wrapper, case, error):
 def test_gap_analysis_uses_selected_papers_in_order(
     client, db_session, monkeypatch
 ):
+    from app.api.routes import research
+
+    monkeypatch.setattr(research, "passage_storage_available", lambda db: False)
     job = client.post(
         "/research-jobs",
         json={"topic": "Solar forecasting"},

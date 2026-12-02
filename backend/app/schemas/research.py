@@ -4,6 +4,7 @@ from uuid import UUID
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.services.pdf_ingestion import PdfIngestionStatus
 from app.services.insight_extraction import CitedInsight
 
 class ResearchJobStatus(str, Enum):
@@ -110,5 +111,6 @@ class ResearchPaperResponse(BaseModel):
     published_date: datetime | None
     paper_url: str | None
     pdf_url: str | None
+    pdf_ingestion_status: PdfIngestionStatus = "no_pdf"
     doi: str | None
     created_at: datetime

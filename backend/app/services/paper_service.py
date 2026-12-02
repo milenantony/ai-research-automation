@@ -32,15 +32,15 @@ class PaperService:
                 "doi": paper.doi,
             }
 
-            statement = (
-                insert(ResearchPaper)
-                .values(**values)
-                .on_conflict_do_nothing(
-                    constraint="uq_research_paper_source_external_id"
-                )
-            )
-
-            db.execute(statement)
+            statement = insert(ResearchPaper).values(**values)
+            db.execute(statement.on_conflict_do_update(
+                constraint="uq_research_paper_source_external_id",
+                set_={"pdf_url": statement.excluded.pdf_url},
+                where=(
+                    statement.excluded.pdf_url.is_not(None)
+                    & ResearchPaper.pdf_url.is_distinct_from(statement.excluded.pdf_url)
+                ),
+            ))
 
             existing_paper = (
                 db.query(ResearchPaper)
@@ -48,6 +48,7 @@ class PaperService:
                     ResearchPaper.source == paper.source,
                     ResearchPaper.external_id == paper.external_id,
                 )
+                .populate_existing()
                 .one()
             )
 

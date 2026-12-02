@@ -57,7 +57,7 @@ def extract_paper_insights(
         return InsightExtractionResponse(
             job_id=job_id,
             topic=topic,
-            retrieved_paper_ids=[passage.paper_id for passage in passages],
+            retrieved_paper_ids=list(dict.fromkeys(passage.paper_id for passage in passages)),
             insights=insights,
         )
     except LLMConfigurationError as exc:

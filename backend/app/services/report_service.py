@@ -4,6 +4,7 @@ from uuid import UUID
 from app.models.research_gap_analysis import ResearchGapAnalysis
 from app.models.research_paper import ResearchPaper
 from app.models.research_summary import ResearchSummary
+from app.services.insight_extraction import pdf_page_url
 
 
 def build_report(
@@ -61,7 +62,12 @@ def build_report(
             gap_note = "No gaps were approved." if gaps else "No gaps identified."
             lines.extend(["## Research gaps", "", gap_note, ""])
 
+    has_pdf_evidence = False
     for number, gap in enumerate(approved, start=1):
+        insights = gap.get("cited_insights", [])
+        uses_pdf = any(insight.get("page_number") for insight in insights)
+        has_pdf_evidence |= uses_pdf
+        evidence_label = "Evidence from the cited passages" if uses_pdf else "Evidence from the supplied abstracts"
         citations = ", ".join(
             f"[{citation_numbers[UUID(paper_id)]}]"
             for paper_id in gap["supporting_paper_ids"]
@@ -71,14 +77,21 @@ def build_report(
             "",
             f"Category: {gap['category']}.",
             "",
-            f"Evidence from the supplied abstracts: {gap['evidence']} {citations}",
+            f"{evidence_label}: {gap['evidence']} {citations}",
             "",
         ])
-        for insight in gap.get("cited_insights", []):
+        for insight in insights:
             citation = citation_numbers[UUID(insight["paper_id"])]
             quote = re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~=&])", r"\\\1", insight["evidence_quote"])
+            page_number = insight.get("page_number")
+            label = f"Abstract quote [{citation}]"
+            if page_number:
+                url = pdf_page_url(insight.get("pdf_url"), page_number)
+                page_label = f"PDF page {page_number}"
+                label = f"[{page_label}](<{url}>)" if url else page_label
+                label += f" [{citation}]"
             lines.extend([
-                f"Abstract quote [{citation}]",
+                label,
                 "",
                 *(f"> {line}" for line in quote.splitlines()),
                 "",
@@ -101,7 +114,10 @@ def build_report(
         "",
         "## Scope",
         "",
-        "This report is based on paper abstracts.",
+        (
+            "The summary is based on paper abstracts. Reviewed gaps cite the PDF pages or abstracts used as evidence."
+            if has_pdf_evidence else "This report is based on paper abstracts."
+        ),
     ])
     if approved:
         lines[-1] += (

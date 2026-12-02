@@ -3,7 +3,10 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Column,
     DateTime,
+    ForeignKey,
+    Table,
     String,
     Text,
     JSON,
@@ -83,3 +86,12 @@ class ResearchPaper(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+
+
+research_paper_full_text = Table(
+    "research_paper_full_text",
+    Base.metadata,
+    Column("paper_id", UUID(as_uuid=True), ForeignKey("research_papers.id", ondelete="CASCADE"), primary_key=True),
+    Column("pdf_url", Text, nullable=False),
+    Column("passages", JSON, nullable=False),
+)

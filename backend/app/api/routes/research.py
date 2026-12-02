@@ -39,6 +39,7 @@ from app.services.paper_discovery_agent import PaperDiscoveryAgent
 from app.schemas.research import GapAnalysisRequest, GapAnalysisResponse
 from app.services.gap_analysis_agent import GapAnalysisAgent
 from app.services.gap_analysis_service import generate_gap_analysis
+from app.services.pdf_ingestion import ingest_selected_pdfs, pdf_ingestion_statuses
 from app.services.insight_extraction import passage_storage_available, retrieve_and_extract_insights
 from app.services.gap_analysis_storage import save_gap_analysis
 
@@ -403,7 +404,7 @@ def list_research_job_papers(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=10, ge=1, le=100),
     db: Session = Depends(get_db),
-) -> list[ResearchPaper]:
+) -> list[ResearchPaperResponse]:
     try:
         if db.get(ResearchJob, job_id) is None:
             raise HTTPException(
@@ -411,12 +412,8 @@ def list_research_job_papers(
                 detail="Research job not found",
             )
 
-        return (
-            PaperService.papers_for_job(db, job_id)
-            .offset(skip)
-            .limit(limit)
-            .all()
-        )
+        papers = PaperService.papers_for_job(db, job_id).offset(skip).limit(limit).all()
+        return paper_responses(db, papers)
 
     except SQLAlchemyError:
         db.rollback()
@@ -425,6 +422,36 @@ def list_research_job_papers(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve research papers",
         )
+def paper_responses(db: Session, papers: list[ResearchPaper]) -> list[ResearchPaperResponse]:
+    statuses = pdf_ingestion_statuses(db, papers)
+    return [
+        ResearchPaperResponse.model_validate(paper).model_copy(
+            update={"pdf_ingestion_status": statuses[paper.id]}
+        )
+        for paper in papers
+    ]
+
+
+@router.post("/{job_id}/papers/{paper_id}/pdf:retry", response_model=ResearchPaperResponse)
+def retry_paper_pdf(
+    job_id: UUID, paper_id: UUID, db: Session = Depends(get_db),
+) -> ResearchPaperResponse:
+    try:
+        paper = PaperService.papers_for_job(db, job_id).filter(ResearchPaper.id == paper_id).one_or_none()
+        if paper is None:
+            raise HTTPException(404, "Paper is not linked to this research job")
+        statuses = ingest_selected_pdfs(db, [paper], force=True)
+        response = ResearchPaperResponse.model_validate(paper).model_copy(
+            update={"pdf_ingestion_status": statuses[paper.id]}
+        )
+        db.commit()
+        return response
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to check PDF for paper %s", paper_id)
+        raise HTTPException(500, "Failed to check PDF") from exc
+
+
 @router.post(
     "/{job_id}/papers:search",
     response_model=list[ResearchPaperResponse],
@@ -458,10 +485,7 @@ async def search_research_job_papers(
         )
         unique_papers = {paper.id: paper for paper in papers}
         PaperService.link_papers_to_job(db, job_id, unique_papers.values())
-        response = [
-            ResearchPaperResponse.model_validate(paper)
-            for paper in unique_papers.values()
-        ]
+        response = paper_responses(db, list(unique_papers.values()))
         db.commit()
         return response
     except LLMConfigurationError as exc:
@@ -642,6 +666,8 @@ def analyze_research_gaps(
     selected_papers = [papers_by_id[paper_id] for paper_id in request.paper_ids]
 
     try:
+        ingest_selected_pdfs(db, selected_papers)
+        db.commit()
         if passage_storage_available(db):
             _, insights = retrieve_and_extract_insights(db, job.id, job.topic, request.paper_ids)
             response = from_thread.run(GapAnalysisAgent().run, job.id, job.topic, insights)

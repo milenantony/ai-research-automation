@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import insert, text
+from sqlalchemy import delete, insert, text
 
 from app.models.research_job import ResearchJob
 from app.models.research_job_papers import research_job_papers
-from app.models.research_paper import ResearchPaper
+from app.models.research_paper import ResearchPaper, research_paper_full_text
 from app.services.passage_retrieval import EMBEDDING_DIMENSIONS, PassageRetrieval
 
 
@@ -100,7 +100,16 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
         SELECT count(*) FROM research_abstract_passages WHERE job_id = :job_id
     """), {"job_id": first_job.id}) == 2
 
-    from app.services import gap_analysis_agent, insight_extraction, research_workflow
+    from app.services import gap_analysis_agent, insight_extraction, pdf_ingestion, research_workflow
+
+    solar.pdf_url = "https://arxiv.org/pdf/1706.03762#old"
+    db_session.flush()
+    db_session.execute(insert(research_paper_full_text).values(
+        paper_id=solar.id, pdf_url=solar.pdf_url, passages=[
+            {"page_number": 7, "text": "solar forecasts from satellite imagery"},
+        ],
+    ))
+    monkeypatch.setattr(pdf_ingestion, "download_pdf", lambda client, url: None)
 
     monkeypatch.setattr(insight_extraction, "GeminiEmbeddingProvider", lambda: embedder)
     llm = Mock()
@@ -108,6 +117,7 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
         "category": "finding",
         "claim": "The study forecasts solar generation from satellite imagery.",
         "paper_id": str(solar.id),
+        "passage_number": 1,
         "evidence_quote": "solar forecasts from satellite imagery",
     }]})
     monkeypatch.setattr(insight_extraction, "LLMService", lambda: llm)
@@ -122,6 +132,9 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
     assert payload["insights"][0]["paper_id"] == str(solar.id)
     assert payload["insights"][0]["evidence_quote"] == "solar forecasts from satellite imagery"
     assert payload["insights"][0]["paper_url"] == solar.paper_url
+    assert payload["insights"][0]["page_number"] == 7
+    source_page_url = "https://arxiv.org/pdf/1706.03762#page=7"
+    assert payload["insights"][0]["source_page_url"] == source_page_url
     assert "battery storage" not in llm.generate.call_args.args[0]
 
     gap_agent = AsyncMock()
@@ -184,6 +197,8 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
     markdown = latest.json()["report"]
     assert "Assess transfer to other imagery sources." in markdown
     assert "> solar forecasts from satellite imagery" in markdown
+    assert f"[PDF page 7](<{source_page_url}>) [1]" in markdown
+    assert "Evidence from the cited passages" in markdown
     assert "DOI: 10.1234/solar" in markdown
     assert "Rejected control gap." not in markdown
 
@@ -206,6 +221,10 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
     assert rejected.status_code == 502, rejected.text
     assert [item["id"] for item in client.get(f"{root}/gap-analyses").json()] == [saved["id"]]
 
+    db_session.execute(delete(research_paper_full_text).where(
+        research_paper_full_text.c.paper_id == solar.id
+    ))
+    service.ingest(first_job.id, [solar.id])
     solar.abstract = "updated solar forecasts"
     db_session.flush()
     assert service.ingest(first_job.id, [solar.id]) == 1
@@ -215,3 +234,46 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
     db_session.flush()
     assert service.ingest(first_job.id, [solar.id]) == 1
     assert service.retrieve(first_job.id, [solar.id], "solar") == []
+
+
+def test_pdf_index_ranks_pages_and_falls_back_when_source_changes(db_session, client):
+    job_id = UUID(client.post("/research-jobs", json={"topic": "Solar forecasts"}).json()["id"])
+    pdf = ResearchPaper(
+        source="arxiv", external_id=str(uuid4()), title="PDF study",
+        abstract="solar abstract", pdf_url="https://arxiv.org/pdf/retrieval-test",
+    )
+    abstract = ResearchPaper(
+        source="arxiv", external_id=str(uuid4()), title="Storage", abstract="battery storage",
+    )
+    db_session.add_all([pdf, abstract])
+    db_session.flush()
+    db_session.execute(insert(research_job_papers), [
+        {"job_id": job_id, "paper_id": paper.id} for paper in (pdf, abstract)
+    ])
+    db_session.execute(insert(research_paper_full_text).values(
+        paper_id=pdf.id, pdf_url=pdf.pdf_url, passages=[
+            {"page_number": 2, "text": "panel manufacturing"},
+            {"page_number": 7, "text": "solar forecasts from measured irradiance"},
+        ],
+    ))
+
+    embedder = DeterministicEmbedder()
+    service = PassageRetrieval(db_session, embedder)
+    selected = [pdf.id, abstract.id]
+    service.ingest(job_id, selected)
+    hits = service.retrieve(job_id, selected, "solar")
+    assert hits[0].paper_id == pdf.id
+    assert hits[0].page_number == 7
+    assert hits[0].pdf_url == pdf.pdf_url
+    assert {hit.page_number for hit in hits if hit.paper_id == pdf.id} == {2, 7}
+    assert any(hit.paper_id == abstract.id and hit.page_number is None for hit in hits)
+    calls = embedder.documents[:]
+    assert service.ingest(job_id, selected) == 0
+    assert embedder.documents == calls
+
+    pdf.pdf_url = "https://arxiv.org/pdf/changed"
+    db_session.flush()
+    service.ingest(job_id, selected)
+    fallback, = service.retrieve(job_id, [pdf.id], "solar")
+    assert fallback.passage_text == "solar abstract"
+    assert fallback.page_number is None

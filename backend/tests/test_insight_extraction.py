@@ -53,3 +53,69 @@ def test_no_passages_skips_generation():
     llm = Mock()
     assert extract_insights("Forecast error", [], llm) == []
     llm.generate.assert_not_called()
+
+
+def test_pdf_quote_must_match_the_named_passage_even_for_the_same_paper():
+    from dataclasses import replace
+
+    first = RetrievedPassage(
+        job_id=uuid4(), paper_id=uuid4(), passage_text="We tested the baseline.",
+        title="Study", source="arxiv", external_id="1234", paper_url=None, doi=None,
+        cosine_distance=0.0, page_number=2, pdf_url="https://arxiv.org/pdf/1234",
+    )
+    second = replace(first, passage_text="Error fell by 10%.", page_number=7)
+    llm = Mock()
+    result = {
+        "category": "finding", "claim": "Error decreased.", "paper_id": str(first.paper_id),
+        "passage_number": 1, "evidence_quote": "fell by 10%",
+    }
+    llm.generate.side_effect = [
+        json.dumps({"insights": [result]}),
+        json.dumps({"insights": [{**result, "passage_number": 2}]}),
+    ]
+
+    insight, = extract_insights("Forecast error", [first, second], llm)
+
+    assert llm.generate.call_count == 2
+    assert insight.page_number == 7
+    assert insight.pdf_url == second.pdf_url
+
+
+def test_a_bad_citation_does_not_discard_a_verified_insight():
+    passage = RetrievedPassage(
+        job_id=uuid4(), paper_id=uuid4(), passage_text="Tokenization uses aligned visual units.",
+        title="Study", source="arxiv", external_id="1234", paper_url=None, doi=None,
+        cosine_distance=0.0, page_number=4, pdf_url="https://arxiv.org/pdf/1234",
+    )
+    valid = {
+        "category": "methodology", "claim": "Tokenization uses visual units.",
+        "paper_id": str(passage.paper_id), "passage_number": 1,
+        "evidence_quote": "aligned visual units",
+    }
+    llm = Mock()
+    llm.generate.return_value = json.dumps({"insights": [
+        {**valid, "evidence_quote": "an invented quotation"}, valid,
+    ]})
+
+    insight, = extract_insights("Tokenization", [passage], llm)
+
+    assert insight.evidence_quote == "aligned visual units"
+    assert insight.page_number == 4
+    llm.generate.assert_called_once()
+
+
+def test_pdf_ligature_match_keeps_original_source_quote():
+    passage = RetrievedPassage(
+        job_id=uuid4(), paper_id=uuid4(), passage_text="The model was ﬁne-tuned.",
+        title="Study", source="arxiv", external_id="1234", paper_url=None,
+        doi=None, cosine_distance=0.0, page_number=4, pdf_url="https://arxiv.org/pdf/1234",
+    )
+    llm = Mock()
+    llm.generate.return_value = json.dumps({"insights": [{
+        "category": "methodology", "claim": "The authors fine-tuned the model.",
+        "paper_id": str(passage.paper_id), "passage_number": 1,
+        "evidence_quote": "model was fine-tuned",
+    }]})
+    insight, = extract_insights("Fine-tuning", [passage], llm)
+    assert insight.evidence_quote == "model was ﬁne-tuned"
+    assert insight.evidence_quote in passage.passage_text
