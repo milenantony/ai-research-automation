@@ -27,6 +27,7 @@ class ResearchJob(Base):
     )
 
     search_terms: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    research_scope: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     status: Mapped[str] = mapped_column(
         String(30),
@@ -40,3 +41,6 @@ class ResearchJob(Base):
         default=lambda: datetime.now(timezone.utc),
     )
     report_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    report_revision: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    report_review_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    report_review_note: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -231,6 +231,7 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
             f"{root}/summaries": summaries,
             f"{root}/gap-analyses": client.get(f"{root}/gap-analyses").json(),
             f"{root}/reports/latest": latest.json(),
+            f"{root}/reports/review": client.get(f"{root}/reports/review").json(),
         }), encoding="utf-8")
 
     invalid_gap = json.loads(gap_agent.run.return_value.text)

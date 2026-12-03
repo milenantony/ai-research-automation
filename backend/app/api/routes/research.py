@@ -1,6 +1,6 @@
 from app.services.research_workflow import ResearchWorkflow
 import logging
-from uuid import UUID
+from uuid import UUID, uuid4
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, status ,Query
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,6 +23,8 @@ from app.schemas.research import (
     ResearchPaperResponse,
     PaperSearchRequest,
     LinkedPaperSummaryRequest,
+    TopicRefinementRequest,
+    TopicRefinementResponse,
 )
 from app.services.llm_exceptions import (
     LLMConfigurationError,
@@ -37,6 +39,7 @@ from app.services.paper_retrieval_service import (
 from app.services.paper_service import PaperService
 from app.services.summary_service import save_linked_paper_summary
 from app.services.paper_discovery_agent import PaperDiscoveryAgent
+from app.services.topic_refinement_agent import TopicRefinementAgent
 from app.schemas.research import GapAnalysisRequest, GapAnalysisResponse
 from app.services.gap_analysis_agent import GapAnalysisAgent
 from app.services.gap_analysis_service import generate_gap_analysis
@@ -56,7 +59,9 @@ from app.schemas.research import SavedGapAnalysisResponse
 from app.schemas.research import GapReviewRequest
 from app.schemas.research import ReportRequest, ReportResponse
 from app.models.research_paper_insights import ResearchPaperInsights
-from app.services.report_service import build_report
+from app.models.research_workflow_run import ResearchWorkflowRun
+from app.schemas.research import ReportReviewRequest, ReportReviewResponse
+from app.services.report_compilation_agent import ReportCompilationAgent
 
 
 logger = logging.getLogger(__name__)
@@ -66,6 +71,18 @@ router = APIRouter(
     tags=["Research Jobs"],
     dependencies=[Depends(require_job_access)],
 )
+
+
+@router.post("/refine-topic", response_model=TopicRefinementResponse)
+async def refine_research_topic(request: TopicRefinementRequest) -> TopicRefinementResponse:
+    try:
+        return await TopicRefinementAgent().refine(request.topic)
+    except LLMConfigurationError as exc:
+        logger.warning("Topic refinement provider is not configured")
+        raise HTTPException(503, "Topic refinement provider is not configured") from exc
+    except LLMProviderError as exc:
+        logger.warning("Topic refinement failed: %s", exc)
+        raise HTTPException(502, "Could not refine the topic. Try again or enter a research question.") from exc
 
 
 @router.post(
@@ -81,6 +98,7 @@ def create_research_job(
     job = ResearchJob(
         topic=request.topic,
         search_terms=request.search_terms,
+        research_scope=request.research_scope,
         owner_id=account.id,
         status=ResearchJobStatus.PENDING.value,
     )
@@ -557,6 +575,22 @@ def generate_linked_paper_summary(
     request: LinkedPaperSummaryRequest | None = None,
     db: Session = Depends(get_db),
 ) -> ResearchSummaryResponse:
+    return prepare_linked_paper_summary(db, job_id, request)
+
+
+def _lock_workflow_question(db: Session, workflow: ResearchWorkflowRun | None) -> None:
+    if workflow is not None:
+        topic = db.scalar(select(ResearchJob.topic).where(
+            ResearchJob.id == workflow.job_id,
+        ).with_for_update())
+        if topic != workflow.topic:
+            raise HTTPException(409, "The research question changed. Start a new workflow.")
+
+
+def prepare_linked_paper_summary(
+    db: Session, job_id: UUID, request: LinkedPaperSummaryRequest | None,
+    *, workflow: ResearchWorkflowRun | None = None,
+) -> ResearchSummaryResponse:
     job = get_research_job(job_id=job_id, db=db)
     try:
         papers = PaperService.papers_for_job(db, job_id).all()
@@ -595,12 +629,16 @@ def generate_linked_paper_summary(
     response = _generate_summary(job, context)
 
     try:
-        save_linked_paper_summary(
+        _lock_workflow_question(db, workflow)
+        summary = save_linked_paper_summary(
             db=db,
             job_id=job_id,
             summary=response.summary,
             paper_ids=paper_ids,
         )
+        if workflow is not None:
+            workflow.summary_id = summary.id
+            workflow.stage = "gaps"
         db.commit()
     except SQLAlchemyError as exc:
         db.rollback()
@@ -666,6 +704,13 @@ def analyze_research_gaps(
     request: GapAnalysisRequest,
     db: Session = Depends(get_db),
 ) -> GapAnalysisResponse:
+    return prepare_research_gaps(db, job_id, request)
+
+
+def prepare_research_gaps(
+    db: Session, job_id: UUID, request: GapAnalysisRequest,
+    *, workflow: ResearchWorkflowRun | None = None,
+) -> GapAnalysisResponse:
     job = get_research_job(job_id=job_id, db=db)
 
     if len(request.paper_ids) != len(set(request.paper_ids)):
@@ -724,7 +769,11 @@ def analyze_research_gaps(
             ingest_selected_pdfs(db, selected_papers)
             db.commit()
             response = generate_gap_analysis(job_id, topic, selected_papers)
-        save_gap_analysis(db, response, request.paper_ids)
+        _lock_workflow_question(db, workflow)
+        analysis = save_gap_analysis(db, response, request.paper_ids)
+        if workflow is not None:
+            workflow.gap_analysis_id = analysis.id
+            workflow.stage = "review_gaps"
         db.commit()
         return response
     except LLMConfigurationError as exc:
@@ -858,6 +907,13 @@ def generate_research_report(
     request: ReportRequest,
     db: Session = Depends(get_db),
 ) -> ReportResponse:
+    return prepare_research_report(db, job_id, request)
+
+
+def prepare_research_report(
+    db: Session, job_id: UUID, request: ReportRequest,
+    *, workflow: ResearchWorkflowRun | None = None,
+) -> ReportResponse:
     job = get_research_job(job_id=job_id, db=db)
 
     try:
@@ -887,32 +943,15 @@ def generate_research_report(
                     detail="Saved gap analysis not found for this job",
                 )
 
-        summary_paper_ids = db.scalars(
-            select(research_summary_papers.c.paper_id)
-            .where(research_summary_papers.c.summary_id == summary.id)
-            .order_by(research_summary_papers.c.position)
-        ).all()
-        papers = PaperService.papers_for_job(db, job_id).all()
-        candidate_ids = set(summary_paper_ids)
-        if analysis is not None:
-            candidate_ids.update(UUID(paper_id) for paper_id in analysis.selected_paper_ids)
-        saved_insights = db.scalars(
-            select(ResearchPaperInsights).where(
-                ResearchPaperInsights.job_id == job_id,
-                ResearchPaperInsights.topic == job.topic,
-                ResearchPaperInsights.paper_id.in_(candidate_ids),
-            )
-        ).all()
-        report = build_report(
-            topic=job.topic,
-            summary=summary,
-            summary_paper_ids=summary_paper_ids,
-            analysis=analysis,
-            papers=papers,
-            saved_insights=saved_insights,
-        )
+        _lock_workflow_question(db, workflow)
+        report = ReportCompilationAgent().run(db, job, summary, analysis)
         job.report_markdown = report
+        job.report_revision = uuid4()
+        job.report_review_status = "pending_review"
         job.status = "COMPLETED"
+        if workflow is not None:
+            workflow.stage = "report"
+            workflow.status = "completed"
         db.commit()
     except ValueError as exc:
         raise HTTPException(
@@ -940,3 +979,36 @@ def get_latest_research_report(
 ) -> dict[str, str | None]:
     job = get_research_job(job_id=job_id, db=db)
     return {"report": job.report_markdown}
+
+
+def _report_review(job: ResearchJob) -> ReportReviewResponse | None:
+    if job.report_revision is None:
+        return None
+    return ReportReviewResponse(
+        revision=job.report_revision, status=job.report_review_status, note=job.report_review_note,
+    )
+
+
+@router.get("/{job_id}/reports/review", response_model=ReportReviewResponse | None)
+def get_report_review(job_id: UUID, db: Session = Depends(get_db)) -> ReportReviewResponse | None:
+    return _report_review(get_research_job(job_id, db))
+
+
+@router.patch("/{job_id}/reports/review", response_model=ReportReviewResponse)
+def review_report(
+    job_id: UUID, request: ReportReviewRequest, db: Session = Depends(get_db),
+) -> ReportReviewResponse:
+    if request.decision == "revision_requested" and request.note is None:
+        raise HTTPException(422, "Enter what should change in the report.")
+
+    job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id).with_for_update())
+    if job is None or job.report_revision is None:
+        raise HTTPException(404, "Saved report not found")
+    if job.report_revision != request.revision or job.report_review_status != "pending_review":
+        raise HTTPException(409, "This report draft has changed or has already been reviewed.")
+
+    job.report_review_status = request.decision
+    if request.note is not None:
+        job.report_review_note = request.note
+    db.commit()
+    return _report_review(job)

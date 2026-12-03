@@ -75,14 +75,23 @@ def passage_storage_available(db: Session) -> bool:
     return bool(db.scalar(text("SELECT to_regclass('research_abstract_passages')")))
 
 
+class InsightExtractionAgent:
+    """Retrieve evidence and extract verified insights for selected papers."""
+
+    def run(
+        self, db: Session, job_id: UUID, topic: str, paper_ids: list[UUID], *, limit: int = 5,
+    ) -> tuple[list[RetrievedPassage], list[CitedInsight]]:
+        retrieval = PassageRetrieval(db, GeminiEmbeddingProvider())
+        retrieval.ingest(job_id, paper_ids)
+        passages = retrieval.retrieve(job_id, paper_ids, topic, limit=limit)
+        db.commit()
+        return passages, extract_insights(topic, passages, LLMService()) if passages else []
+
+
 def retrieve_and_extract_insights(
     db: Session, job_id: UUID, topic: str, paper_ids: list[UUID], *, limit: int = 5
 ) -> tuple[list[RetrievedPassage], list[CitedInsight]]:
-    retrieval = PassageRetrieval(db, GeminiEmbeddingProvider())
-    retrieval.ingest(job_id, paper_ids)
-    passages = retrieval.retrieve(job_id, paper_ids, topic, limit=limit)
-    db.commit()
-    return passages, extract_insights(topic, passages, LLMService()) if passages else []
+    return InsightExtractionAgent().run(db, job_id, topic, paper_ids, limit=limit)
 
 
 def _source_quote(quote: str, passage: str) -> str | None:

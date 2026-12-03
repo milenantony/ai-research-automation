@@ -16,7 +16,7 @@ from app.models.research_paper_insights import ResearchPaperInsights
 from app.services.insight_extraction import (
     CitedInsight,
     passage_storage_available,
-    retrieve_and_extract_insights,
+    InsightExtractionAgent,
 )
 from app.services.llm_exceptions import LLMConfigurationError, LLMProviderError
 from app.services.passage_retrieval import RetrievedPassage
@@ -67,7 +67,7 @@ def _extract_insights(
         if not passage_storage_available(db):
             raise HTTPException(503, "Passage retrieval is unavailable on this database")
 
-        return retrieve_and_extract_insights(db, job_id, topic, paper_ids, limit=limit)
+        return InsightExtractionAgent().run(db, job_id, topic, paper_ids, limit=limit)
     except LLMConfigurationError as exc:
         db.rollback()
         raise HTTPException(503, "Insight extraction provider is not configured") from exc

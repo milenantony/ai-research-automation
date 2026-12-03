@@ -94,6 +94,8 @@ jobs:
           assert "Abstract quote [2]" in all_text
           assert "Rejected control gap." not in all_text
           assert "Save report as PDF" not in all_text
+          assert "Approve report" not in all_text
+          assert "Request revisions" not in all_text
           reader = PdfReader(sys.argv[2])
           source = "https://arxiv.org/pdf/1706.03762#page=7"
           links_by_page = [

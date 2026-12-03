@@ -7,6 +7,8 @@ from app.models.research_summary_papers import research_summary_papers
 from app.models.research_gap_analysis import ResearchGapAnalysis
 from app.models.research_paper_insights import ResearchPaperInsights
 
+from app.models.research_workflow_run import ResearchWorkflowRun
+
 __all__ = [
     "Account",
     "AccountSession",
@@ -17,4 +19,5 @@ __all__ = [
     "research_summary_papers",
     "ResearchGapAnalysis",
     "ResearchPaperInsights",
+    "ResearchWorkflowRun",
 ]

@@ -7,6 +7,9 @@ const [fixturePath, pdfPath] = process.argv.slice(2)
 const responses = JSON.parse(await readFile(fixturePath, 'utf8'))
 const [job] = responses['/research-jobs']
 const papersPath = `/research-jobs/${job.id}/papers`
+responses[`/research-jobs/${job.id}/reports/review`] ??= {
+  revision: job.id, status: 'pending_review', note: null,
+}
 const retriedPaper = responses[papersPath].find((paper) => paper.pdf_ingestion_status === 'ready')
 assert.ok(retriedPaper)
 retriedPaper.pdf_ingestion_status = 'unavailable'
@@ -66,6 +69,7 @@ try {
   await report.getByText('solar forecasts from satellite imagery', { exact: true }).first().waitFor()
   assert.equal(await reportCitation.getAttribute('href'), sourcePage)
   assert.equal(await report.getByText('Rejected control gap.', { exact: false }).count(), 0)
+  await page.getByRole('button', { name: 'Approve report' }).waitFor()
   await report.getByRole('button', { name: 'Save report as PDF' }).click()
   assert.equal(await page.evaluate(() => window.printRequested), true)
   await page.pdf({ path: pdfPath, preferCSSPageSize: true })

@@ -18,6 +18,19 @@ class ResearchJobStatus(str, Enum):
 PaperSearchTerms = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
+class TopicRefinementRequest(BaseModel):
+    topic: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
+
+
+class TopicRefinementResponse(BaseModel):
+    research_question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
+    keywords: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]] = Field(
+        min_length=1, max_length=8,
+    )
+    search_phrases: list[PaperSearchTerms] = Field(min_length=1, max_length=5)
+    scope: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=800)]
+
+
 class ResearchJobCreate(BaseModel):
     topic: str = Field(
         min_length=5,
@@ -25,6 +38,7 @@ class ResearchJobCreate(BaseModel):
         description="The research question or topic used for analysis",
     )
     search_terms: PaperSearchTerms | None = None
+    research_scope: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)] | None = None
 
 
 class ResearchJobUpdate(BaseModel):
@@ -47,6 +61,7 @@ class ResearchJobResponse(BaseModel):
     id: UUID
     topic: str
     search_terms: str | None = None
+    research_scope: str | None = None
     status: ResearchJobStatus
     created_at: datetime
 class ResearchSummaryRequest(BaseModel):
@@ -109,6 +124,18 @@ class GapReviewRequest(BaseModel):
 class ReportRequest(BaseModel):
     summary_id: UUID
     gap_analysis_id: UUID | None = None
+
+class ReportReviewRequest(BaseModel):
+    revision: UUID
+    decision: Literal["approved", "revision_requested"]
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
+
+
+class ReportReviewResponse(BaseModel):
+    revision: UUID
+    status: Literal["pending_review", "approved", "revision_requested"]
+    note: str | None
+
 
 class ReportResponse(BaseModel):
     job_id: UUID

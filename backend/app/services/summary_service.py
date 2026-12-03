@@ -11,7 +11,7 @@ def save_linked_paper_summary(
     job_id: UUID,
     summary: str,
     paper_ids: list[UUID],
-) -> None:
+) -> ResearchSummary:
     """Save a summary and its sources in prompt order."""
     if not paper_ids:
         raise ValueError("A linked-paper summary requires at least one source")
@@ -29,3 +29,4 @@ def save_linked_paper_summary(
         for position, paper_id in enumerate(paper_ids, start=1)
     ]
     db.execute(research_summary_papers.insert(), links)
+    return record
