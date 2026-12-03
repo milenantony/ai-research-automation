@@ -86,13 +86,25 @@ jobs:
           assert "10.1234/solar" in reviewed_section
           assert "PDF page 7" in reviewed_section
           all_text = " ".join(" ".join(pages).split())
+          assert "Literature review" in all_text
+          assert "Methods comparison" in all_text
+          assert "2 of 2 report sources" in all_text
+          assert "Satellite imagery model" in all_text
+          assert "Battery storage model" in all_text
+          assert "Abstract quote [2]" in all_text
           assert "Rejected control gap." not in all_text
           assert "Save report as PDF" not in all_text
-          links = [
-              action.get("/URI")
-              for page in PdfReader(sys.argv[2]).pages
-              for annotation in page.get("/Annots", [])
-              if (action := annotation.get_object().get("/A"))
+          reader = PdfReader(sys.argv[2])
+          source = "https://arxiv.org/pdf/1706.03762#page=7"
+          links_by_page = [
+              [
+                  action.get("/URI")
+                  for annotation in page.get("/Annots", [])
+                  if (action := annotation.get_object().get("/A"))
+              ]
+              for page in reader.pages
           ]
-          assert "https://arxiv.org/pdf/1706.03762#page=7" in links
+          gap_page = next(index for index, page in enumerate(pages) if "Reviewed research gaps" in page)
+          assert sum(links.count(source) for links in links_by_page[:gap_page]) >= 2
+          assert source in links_by_page[gap_page]
           PY

@@ -34,6 +34,76 @@ function ResearchMarkdown({ children }) {
   )
 }
 
+function EvidenceCitation({ insight }) {
+  if (!insight.page_number) return <span>Abstract quote</span>
+
+  const label = `PDF page ${insight.page_number}`
+  return insight.source_page_url
+    ? <a href={insight.source_page_url} target="_blank" rel="noreferrer">{label}</a>
+    : <span>{label}</span>
+}
+
+function PaperInsights({ jobId, paperId }) {
+  const [record, setRecord] = useState(undefined)
+  const [pending, setPending] = useState(null)
+  const [error, setError] = useState('')
+  const path = `/research-jobs/${jobId}/papers/${paperId}/insights`
+
+  async function requestInsights(action) {
+    const isLoad = action === 'load'
+    const isRetry = action === 'retry'
+    setPending(action)
+    setError('')
+
+    try {
+      const response = await fetch(isRetry ? `${path}:retry` : path, { method: isLoad ? 'GET' : 'POST' })
+      if (!response.ok) {
+        const result = await response.json().catch(() => null)
+        const fallback = isLoad ? 'Could not load paper insights.' : 'Could not extract paper insights.'
+        throw new Error(typeof result?.detail === 'string' ? result.detail : fallback)
+      }
+      setRecord(await response.json())
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setPending(null)
+    }
+  }
+
+  const loading = record === undefined
+  const buttonAction = loading ? 'load' : record || error ? 'retry' : 'generate'
+  const buttonLabel = loading ? 'Reload insights' : buttonAction === 'retry' ? 'Retry insights' : 'Generate insights'
+
+  return (
+    <details className="paper-insights" onToggle={(event) => {
+      if (event.currentTarget.open && loading && !pending && !error) requestInsights('load')
+    }}>
+      <summary>Paper insights</summary>
+      <div className="paper-insights-content">
+        {pending && <p role="status">{pending === 'load' ? 'Loading insights…' : 'Extracting insights…'}</p>}
+        {error && <p role="alert" className="error">{error}</p>}
+        {record && (record.insights.length ? (
+          <ul className="gap-citations" aria-label="Verified paper insights">
+            {record.insights.map((insight, index) => (
+              <li key={index}>
+                <strong className="insight-category">{insight.category.replaceAll('_', ' ')}</strong>
+                <p>{insight.claim}</p>
+                <blockquote>{insight.evidence_quote}</blockquote>
+                <EvidenceCitation insight={insight} />
+              </li>
+            ))}
+          </ul>
+        ) : <p>No verified insights were found for this paper.</p>)}
+        {(!loading || error) && (
+          <button type="button" disabled={pending !== null} onClick={() => requestInsights(buttonAction)}>
+            {buttonLabel}
+          </button>
+        )}
+      </div>
+    </details>
+  )
+}
+
 async function fetchJobData(jobId, resource, errorMessage, signal) {
   const response = await fetch(`/research-jobs/${jobId}/${resource}`, { signal })
   if (!response.ok) throw new Error(errorMessage)
@@ -141,12 +211,22 @@ function App() {
 function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignOut }) {
   const [jobs, setJobs] = useState([])
   const [jobFilter, setJobFilter] = useState('')
+  const [jobStatusFilter, setJobStatusFilter] = useState('')
+  const availableStatuses = new Set(jobs.map((job) => job.status))
+  const statusFilters = Object.entries({ '': 'All jobs', ...jobStatusLabels }).filter(([status]) =>
+    (status !== 'PARTIALLY_COMPLETED' && status !== 'FAILED') || availableStatuses.has(status),
+  )
+  const activeStatusFilter = statusFilters.some(([status]) => status === jobStatusFilter) ? jobStatusFilter : ''
   const [jobPage, setJobPage] = useState(1)
   const [paperPage, setPaperPage] = useState(1)
   const visibleJobs = jobs.filter((job) =>
+    (!activeStatusFilter || job.status === activeStatusFilter) &&
     job.topic.toLowerCase().includes(jobFilter.trim().toLowerCase()),
   )
   const [topic, setTopic] = useState('')
+  const [newSearchTerms, setNewSearchTerms] = useState('')
+  const [searchTermsDraft, setSearchTermsDraft] = useState(null)
+  const [savingSearchTermsJob, setSavingSearchTermsJob] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -164,9 +244,9 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
   const [route, setRoute] = useState(() => window.location.hash)
   const [savedJobLoad, setSavedJobLoad] = useState(null)
   const [savedJobRetry, setSavedJobRetry] = useState(0)
-  const activeJobId = route.startsWith('#/workspace/jobs/')
-    ? route.slice('#/workspace/jobs/'.length)
-    : null
+  const jobRoute = /^#\/workspace\/jobs\/([^/]+)(\/report)?$/.exec(route)
+  const activeJobId = jobRoute?.[1]
+  const viewingReport = Boolean(jobRoute?.[2])
   const activeJob = jobs.find((job) => String(job.id) === activeJobId)
   const savedJobId = activeJob?.id
   const loadingSavedJob = savedJobLoad?.jobId !== savedJobId
@@ -204,7 +284,6 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
       const hash = window.location.hash
       setRoute(hash)
       setPaperPage(1)
-      setSavedJobLoad(null)
       if (!hash || hash === '#' || hash.startsWith('#/workspace')) window.scrollTo(0, 0)
     }
 
@@ -254,12 +333,16 @@ useEffect(() => {
       const response = await fetch('/research-jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic: trimmedTopic }),
+        body: JSON.stringify({
+          topic: trimmedTopic,
+          search_terms: newSearchTerms.trim() || null,
+        }),
       })
 
       if (!response.ok) throw new Error('Could not create the research job.')
 
       setTopic('')
+      setNewSearchTerms('')
       setJobPage(1)
       await loadJobs()
     } catch (err) {
@@ -317,6 +400,9 @@ useEffect(() => {
         [jobId]: result.report,
       }))
       setJobStatus(jobId, 'COMPLETED')
+      if (window.location.hash === `#/workspace/jobs/${jobId}`) {
+        window.location.hash = `#/workspace/jobs/${jobId}/report`
+      }
     } catch (err) {
       setError(err.message)
     } finally {
@@ -445,6 +531,31 @@ useEffect(() => {
           }
       })
   }
+  async function saveSearchTerms(job, searchTerms) {
+    setSavingSearchTermsJob(job.id)
+    setError('')
+    setEmptySearchByJob((previous) => ({ ...previous, [job.id]: false }))
+
+    try {
+      const response = await fetch(`/research-jobs/${job.id}/paper-search-terms`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ search_terms: searchTerms || null }),
+      })
+      if (!response.ok) throw new Error('Could not save paper search terms. Please try again.')
+
+      const updatedJob = await response.json()
+      setJobs((previous) => previous.map((item) =>
+        item.id === job.id ? { ...item, search_terms: updatedJob.search_terms } : item
+      ))
+      setSearchTermsDraft((draft) => draft?.jobId === job.id ? null : draft)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSavingSearchTermsJob(null)
+    }
+  }
+
   async function searchPapers(jobId) {
   setSearchingJob(jobId)
   setError('')
@@ -493,8 +604,8 @@ if (!route.startsWith('#/workspace')) {
       <section className="home-hero">
         <div>
           <p className="eyebrow">AI research workspace</p>
-          <h1>From research question to clearer insight.</h1>
-          <p>Find academic papers, summarize selected evidence, review potential gaps, and export a cited report.</p>
+          <h1>From research question to cited report.</h1>
+          <p>Discover papers, save insights with verified quotes, and compare methods across sources in a report you can export as PDF.</p>
           <div className="home-hero-actions">
             <a className="home-action" href="#/workspace">Start researching <span aria-hidden="true">↗</span></a>
             <a href="#workflow">See how it works</a>
@@ -508,10 +619,22 @@ if (!route.startsWith('#/workspace')) {
         <div className="home-section-inner">
           <h2>How it works</h2>
           <ol className="step-grid">
-            <li><h3>Create a research job</h3><p>Enter a focused question or topic in your workspace.</p></li>
-            <li id="discover-papers"><h3>Discover and select papers</h3><p>Search for related papers, read their abstracts, and choose the sources to include.</p></li>
-            <li id="review-gaps"><h3>Summarize and review</h3><p>Generate a summary, examine evidence for potential gaps, and record your review.</p></li>
-            <li id="export-report"><h3>Export your report</h3><p>Generate a cited report from reviewed evidence and use Save as PDF to keep a copy.</p></li>
+            <li>
+              <h3>Set your research question</h3>
+              <p>Create a job with a question and optional paper search terms. Edit those terms to broaden or narrow discovery while keeping the same question.</p>
+            </li>
+            <li id="discover-papers">
+              <h3>Find papers and save insights</h3>
+              <p>Search arXiv and Semantic Scholar, read abstracts, and check available PDFs. Open Paper insights to generate or retry evidence for a single paper.</p>
+            </li>
+            <li id="review-gaps">
+              <h3>Summarize and review gaps</h3>
+              <p>Select papers for an abstract-based summary. Analyze potential research gaps, inspect the supporting evidence, and approve or reject each proposal.</p>
+            </li>
+            <li id="export-report">
+              <h3>Compare and export</h3>
+              <p>Generate a report with a literature review, methods comparison, and approved gaps. Open the saved report and choose Save report as PDF.</p>
+            </li>
           </ol>
         </div>
       </section>
@@ -520,15 +643,28 @@ if (!route.startsWith('#/workspace')) {
         <img className="home-image" src={import.meta.env.BASE_URL + 'paperx-research-notes.webp'}
           alt="Open research notebook beside a stack of academic papers" width="1200" height="900" loading="lazy" />
         <div>
-          <h2>Built for literature review</h2>
+          <h2>What you can do in PaperX</h2>
           <dl className="home-feature-list">
-            <div><dt>Searchable research library</dt><dd>Filter saved topics and reopen a dedicated workspace for each job.</dd></div>
-            <div><dt>Evidence you can review</dt><dd>Read abstracts, select sources, and approve or reject proposed research gaps.</dd></div>
-            <div><dt>Reports ready to print</dt><dd>Export formatted reports with tables, references, and a scope statement.</dd></div>
+            <div>
+              <dt>Organize research jobs</dt>
+              <dd>Find saved jobs by topic or status and reopen their papers, summaries, and reports.</dd>
+            </div>
+            <div>
+              <dt>Save and verify per-paper evidence</dt>
+              <dd>Reopen saved insights with source quotes and PDF page links when available. Retry one paper from its own insights panel.</dd>
+            </div>
+            <div>
+              <dt>Compare evidence across papers</dt>
+              <dd>Group findings by theme and compare reported methods alongside verified quotes. The report shows which cited papers have saved evidence.</dd>
+            </div>
+            <div>
+              <dt>Open and export saved reports</dt>
+              <dd>View each job's latest report on a dedicated page with references and a PDF export button.</dd>
+            </div>
           </dl>
           <details className="home-faq">
-            <summary>What do AI summaries use?</summary>
-            <p>PaperX summarizes the abstracts of the papers you select. Use the original papers to verify findings before citing them.</p>
+            <summary>What sources does PaperX use?</summary>
+            <p>Summaries use the abstracts of selected papers. Paper insights use available PDF passages and can use abstracts when full text is unavailable. Citations identify which source the quote came from.</p>
           </details>
         </div>
       </section>
@@ -562,7 +698,7 @@ if (!route.startsWith('#/workspace')) {
             </div>
           </div>
           <div className="home-footer-bottom">
-            <p>Summaries use selected paper abstracts. Reviewed gaps can cite exact PDF pages when full text is available.</p>
+            <p>Reports link to cited PDF pages when full text is available.</p>
             <a href="#home">Back to top <span aria-hidden="true">↑</span></a>
           </div>
         </div>
@@ -598,29 +734,44 @@ if (!route.startsWith('#/workspace')) {
         <p>Create a research job to begin discovering papers and building your report.</p>
       </section>
 
-      <section className="panel">
+      <section className="panel new-job-panel">
         <h2>New research job</h2>
         <form onSubmit={createJob} className="create-form">
-          <label htmlFor="topic">Research topic</label>
-          <div className="form-row">
-            <input
-              id="topic"
-              value={topic}
-              onChange={(event) => setTopic(event.target.value)}
-              placeholder="e.g. Solar irradiance forecasting"
-              maxLength={500}
-              required
-            />
-            <button disabled={saving} type="submit">
-              {saving ? 'Creating…' : 'Create job'}
-            </button>
+          <div className="research-inputs">
+            <div>
+              <label htmlFor="topic">Research question</label>
+              <input
+                id="topic"
+                value={topic}
+                onChange={(event) => setTopic(event.target.value)}
+                placeholder="How can satellite imagery improve solar forecasts?"
+                minLength={5}
+                maxLength={500}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="new-search-terms">Paper search terms (optional)</label>
+              <input
+                id="new-search-terms"
+                value={newSearchTerms}
+                onChange={(event) => setNewSearchTerms(event.target.value)}
+                placeholder="satellite imagery solar irradiance forecasting"
+                maxLength={500}
+              />
+            </div>
           </div>
+          <button disabled={saving} type="submit">
+            {saving ? 'Creating…' : 'Create job'}
+          </button>
         </form>
       </section></>}
 
       <section className="jobs-section">
         {activeJobId ? (
-          <a className="library-back" href="#/workspace"><span aria-hidden="true">←</span> Research library</a>
+          <a className="library-back" href={viewingReport ? `#/workspace/jobs/${activeJobId}` : '#/workspace'}>
+            <span aria-hidden="true">←</span> {viewingReport ? 'Back to research job' : 'Research library'}
+          </a>
         ) : (
           <div className="section-heading">
             <h2>Research jobs</h2>
@@ -639,23 +790,40 @@ if (!route.startsWith('#/workspace')) {
           <div className="workspace-layout workspace-page">
             {!activeJobId && <nav className="workspace-sidebar" aria-label="Research jobs">
               <div className="library-filter">
-                <label htmlFor="job-filter">Find a research job</label>
-                <input
-                  id="job-filter"
-                  type="search"
-                  value={jobFilter}
-                  onChange={(event) => {
-                    setJobFilter(event.target.value)
-                    setJobPage(1)
-                  }}
-                  placeholder="Filter by topic"
-                />
+                <div className="library-search">
+                  <label htmlFor="job-filter">Find a research job</label>
+                  <input
+                    id="job-filter"
+                    type="search"
+                    value={jobFilter}
+                    onChange={(event) => {
+                      setJobFilter(event.target.value)
+                      setJobPage(1)
+                    }}
+                    placeholder="Filter by topic"
+                  />
+                </div>
+                <div className="library-status-filters" role="group" aria-label="Filter jobs by status">
+                  {statusFilters.map(([status, label]) => (
+                    <button
+                      key={status}
+                      type="button"
+                      aria-pressed={activeStatusFilter === status}
+                      onClick={() => {
+                        setJobStatusFilter(status)
+                        setJobPage(1)
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <ul className="library-list">
                 {pageItems(visibleJobs, jobPage).map((job) => (
                   <li key={job.id}>
                     <a href={`#/workspace/jobs/${job.id}`} title={job.topic}>
-                      <span className="library-entry-status">{jobStatusLabel(job)}</span>
+                      <span className="library-entry-status" data-status={job.status}>{jobStatusLabel(job)}</span>
                       <span className="library-entry-title">{job.topic}</span>
                       <span className="library-entry-arrow" aria-hidden="true">↗</span>
                     </a>
@@ -666,23 +834,53 @@ if (!route.startsWith('#/workspace')) {
               {visibleJobs.length === 0 && <p className="library-empty" role="status">No matching jobs.</p>}
             </nav>}
             {activeJob && <ul className="job-list">
-              {[activeJob].map((job) => (
-              <li className="job" key={job.id}>
+              {[activeJob].map((job) => {
+              const savedTerms = job.search_terms ?? ''
+              const draft = searchTermsDraft?.jobId === job.id ? searchTermsDraft.value : savedTerms
+              const hasUnsavedTerms = draft.trim() !== savedTerms
+              const savingTerms = savingSearchTermsJob !== null
+              const searching = searchingJob !== null
+
+              return <li className="job" key={job.id}>
                 <header className="job-masthead">
-                  <span className="status">{jobStatusLabel(job)}</span>
+                  <span className="status" data-status={job.status}>{jobStatusLabel(job)}</span>
                   <h3>{job.topic}</h3>
                 </header>
-                <div className="job-actions">
-                  <button
-                    type="button"
-                    disabled={loadingSavedJob || searchingJob === job.id}
-                    onClick={() => searchPapers(job.id)}
-                  >
-                    {searchingJob === job.id ? 'Searching…' : 'Find papers'}
-                  </button>
-                </div>
+                {!viewingReport && <form className="create-form job-search-form" onSubmit={(event) => {
+                  event.preventDefault()
+                  if (hasUnsavedTerms && !savingTerms && !searching) {
+                    saveSearchTerms(job, draft.trim())
+                  }
+                }}>
+                  <label htmlFor="paper-search-terms">Paper search terms</label>
+                  <div className="form-row">
+                    <input
+                      id="paper-search-terms"
+                      value={draft}
+                      onChange={(event) => setSearchTermsDraft({ jobId: job.id, value: event.target.value })}
+                      aria-describedby="paper-search-terms-help"
+                      maxLength={500}
+                      disabled={savingTerms || searching}
+                    />
+                    <button type="submit" disabled={!hasUnsavedTerms || savingTerms || searching}>
+                      {savingSearchTermsJob === job.id ? 'Saving…' : 'Save search terms'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loadingSavedJob || savingTerms || searching || hasUnsavedTerms}
+                      onClick={() => searchPapers(job.id)}
+                    >
+                      {searchingJob === job.id ? 'Searching…' : 'Find papers'}
+                    </button>
+                  </div>
+                  <p className="search-terms-help" id="paper-search-terms-help" role="status">
+                    {hasUnsavedTerms
+                      ? 'Save your changes before searching.'
+                      : savedTerms ? 'Searching uses the saved terms.' : 'Searching uses the research question.'}
+                  </p>
+                </form>}
                 <div role="status">
-                  {emptySearchByJob[job.id] && 'This search returned no papers. Try a more specific research topic.'}
+                  {emptySearchByJob[job.id] && 'No papers found. Try different paper search terms.'}
                 </div>
                 {loadingSavedJob && <p className="job-load-status" role="status">Loading saved research…</p>}
                 {savedJobError && (
@@ -698,85 +896,8 @@ if (!route.startsWith('#/workspace')) {
                 )}
                 {!loadingSavedJob && papersByJob[job.id] && (
                   <div className="papers">
-                    <h4>Saved papers ({papersByJob[job.id].length})</h4>
-                    <button
-                        type="button"
-                        disabled={
-                          !(selectedPapersByJob[job.id] || []).length ||
-                          summarizingJob === job.id
-                        }
-                        onClick={() => generateSummary(job.id)}
-                      >
-                        {summarizingJob === job.id ? 'Generating summary…' : 'Generate summary'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        !(selectedPapersByJob[job.id] || []).length ||
-                        analyzingJob === job.id || checkingPdf !== null
-                      }
-                      onClick={() => analyzeGaps(job.id)}
-                    >
-                    {analyzingJob === job.id ? 'Analyzing…' : 'Analyze research gaps'}
-                    </button>
-                    {analysisByJob[job.id] && (
-                      <section className="summary">
-                        <h4>Research gaps</h4>
-                        {analysisByJob[job.id].gaps.length === 0 ? (
-                          <p>No gaps identified.</p>
-                        ) : (
-                          analysisByJob[job.id].gaps.map((gap, index) => (
-                            <div className="gap-review" key={index}>
-                              <strong>{gap.category.replaceAll('_', ' ')}</strong>
-                              <p>{gap.description}</p>
-                              <p className="gap-evidence"><strong>Evidence</strong> {gap.evidence}</p>
-                              {gap.cited_insights?.length > 0 && (
-                                <ul className="gap-citations" aria-label="Cited insights">
-                                  {gap.cited_insights.map((insight, index) => (
-                                    <li key={`${insight.paper_id}-${index}`}>
-                                      <strong>{insight.title}</strong>
-                                      <p>{insight.claim}</p>
-                                      <blockquote>{insight.evidence_quote}</blockquote>
-                                      {insight.page_number ? (
-                                        insight.source_page_url ? (
-                                          <a href={insight.source_page_url} target="_blank" rel="noreferrer">
-                                            PDF page {insight.page_number}
-                                          </a>
-                                        ) : <span>PDF page {insight.page_number}</span>
-                                      ) : <span>Abstract quote</span>}
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                              <p className="gap-review-status">Status: {gap.review_status}</p>
-                              <button type="button" onClick={() => reviewGap(job.id, index, 'approved')}>
-                                Approve
-                              </button>
-                              <button className="gap-reject" type="button" onClick={() => reviewGap(job.id, index, 'rejected')}>
-                                Reject
-                              </button>
-                            </div>
-                          ))
-                        )}
-                      </section>
-                    )}
-                    {summaryByJob[job.id] && (
-                      <section className="summary">
-                        <h4>Research summary</h4>
-                        <ResearchMarkdown>{summaryByJob[job.id].summary}</ResearchMarkdown>
-                      </section>
-                    )}
-                    {summaryByJob[job.id] && (
-                      <button className="report-generate"
-                        type="button"
-                        disabled={generatingReportJob === job.id}
-                        onClick={() => generateReport(job.id)}
-                      >
-                        {generatingReportJob === job.id ? 'Generating report…' : 'Generate report'}
-                      </button>
-                    )}
-                    {reportByJob[job.id] && (
-                      <section className="summary printable-report">
+                    {viewingReport ? (reportByJob[job.id] ? (
+                      <section className="summary printable-report saved-report">
                         <h4>Research report</h4>
                         <button type="button" onClick={() => window.print()}>
                           Save report as PDF
@@ -785,60 +906,158 @@ if (!route.startsWith('#/workspace')) {
                           {reportByJob[job.id].replace(/\r?\n(?=\[\d+\] )/g, '\n\n')}
                         </ResearchMarkdown>
                       </section>
-                    )}
-                    {papersByJob[job.id].length === 0 ? (
-                      !emptySearchByJob[job.id] && searchingJob !== job.id && <p>No papers saved yet.</p>
-                    ) : (
+                    ) : <p className="report-empty">No report has been generated for this job.</p>) : (
                       <>
-                      <ul>
-                        {pageItems(papersByJob[job.id], Math.min(paperPage, Math.ceil(papersByJob[job.id].length / itemsPerPage))).map((paper) => {
-                          const selected = (selectedPapersByJob[job.id] || []).includes(paper.id)
-                          const pdfStatus = paper.pdf_ingestion_status ?? (paper.pdf_url ? 'not_checked' : 'no_pdf')
-                          const checking = checkingPdf === paper.id ||
-                            (analyzingJob === job.id && selected && pdfStatus === 'not_checked')
-                          return (
-                          <li key={paper.id}>
-                            <label className="paper-choice">
-                              <input
-                                type="checkbox"
-                                checked={selected}
-                                onChange={() => togglePaper(job.id, paper.id)}
-                              />
-                              <strong>{paper.title}</strong>
-                            </label>                            <span>{paper.source}</span>
-                            {paper.paper_url && (
-                              <a href={paper.paper_url} target="_blank" rel="noreferrer">
-                                View paper
-                              </a>
+                        <div className="section-toolbar">
+                          <h4>Saved papers ({papersByJob[job.id].length})</h4>
+                          {reportByJob[job.id] && (
+                            <a className="report-page-link" href={`#/workspace/jobs/${job.id}/report`}>View saved report</a>
+                          )}
+                        </div>
+                        <div className="paper-selection-actions">
+                          <button
+                              type="button"
+                              disabled={
+                                !(selectedPapersByJob[job.id] || []).length ||
+                                summarizingJob === job.id
+                              }
+                              onClick={() => generateSummary(job.id)}
+                            >
+                              {summarizingJob === job.id ? 'Generating summary…' : 'Generate summary'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              !(selectedPapersByJob[job.id] || []).length ||
+                              analyzingJob === job.id || checkingPdf !== null
+                            }
+                            onClick={() => analyzeGaps(job.id)}
+                          >
+                          {analyzingJob === job.id ? 'Analyzing…' : 'Analyze research gaps'}
+                          </button>
+                        </div>
+                        {papersByJob[job.id].length === 0 ? (
+                          !emptySearchByJob[job.id] && searchingJob !== job.id && <p>No papers saved yet.</p>
+                        ) : (
+                          <>
+                          <ul>
+                            {pageItems(papersByJob[job.id], Math.min(paperPage, Math.ceil(papersByJob[job.id].length / itemsPerPage))).map((paper) => {
+                              const selected = (selectedPapersByJob[job.id] || []).includes(paper.id)
+                              const pdfStatus = paper.pdf_ingestion_status ?? (paper.pdf_url ? 'not_checked' : 'no_pdf')
+                              const checking = checkingPdf === paper.id ||
+                                (analyzingJob === job.id && selected && pdfStatus === 'not_checked')
+                              return (
+                              <li key={paper.id}>
+                                <label className="paper-choice">
+                                  <input
+                                    type="checkbox"
+                                    checked={selected}
+                                    onChange={() => togglePaper(job.id, paper.id)}
+                                  />
+                                  <strong>{paper.title}</strong>
+                                </label>
+                                <div className="paper-meta">
+                                  <span>{paper.source}</span>
+                                  {paper.paper_url && (
+                                    <a href={paper.paper_url} target="_blank" rel="noreferrer">View paper</a>
+                                  )}
+                                </div>
+                                <div className="paper-pdf">
+                                  <span role="status">
+                                    {checking ? 'Checking PDF…' : pdfStatusLabels[pdfStatus]}
+                                    {!checking && paper.abstract && (pdfStatus === 'no_pdf' || pdfStatus === 'unavailable') &&
+                                      ' · Abstract fallback'}
+                                  </span>
+                                  {pdfActionLabels[pdfStatus] && (
+                                    <button
+                                      type="button"
+                                      disabled={checkingPdf !== null || analyzingJob === job.id}
+                                      onClick={() => checkPaperPdf(job.id, paper.id)}
+                                    >
+                                      {pdfActionLabels[pdfStatus]}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="paper-disclosures">
+                                  {paper.abstract?.trim() && (
+                                    <details className="paper-abstract">
+                                      <summary>Read abstract</summary>
+                                      <div className="paper-abstract-text">
+                                        {paper.abstract.trim().split(/\r?\n[ \t]*\r?\n+/).map((paragraph, index) => (
+                                          <p key={index}>{paragraph}</p>
+                                        ))}
+                                      </div>
+                                    </details>
+                                  )}
+                                  <PaperInsights key={job.topic} jobId={job.id} paperId={paper.id} />
+                                </div>
+                              </li>
+                              )
+                            })}
+                          </ul>
+                          <ListPagination page={Math.min(paperPage, Math.ceil(papersByJob[job.id].length / itemsPerPage))} count={papersByJob[job.id].length} onChange={setPaperPage} label="Saved papers pages" />
+                          </>
+                        )}
+                        {(analysisByJob[job.id] || summaryByJob[job.id]) && (
+                          <div className="job-results">
+                            {analysisByJob[job.id] && (
+                              <section className="summary">
+                                <h4>Research gaps</h4>
+                                {analysisByJob[job.id].gaps.length === 0 ? (
+                                  <p>No gaps identified.</p>
+                                ) : (
+                                  analysisByJob[job.id].gaps.map((gap, index) => (
+                                    <div className="gap-review" key={index}>
+                                      <strong>{gap.category.replaceAll('_', ' ')}</strong>
+                                      <p>{gap.description}</p>
+                                      <p className="gap-evidence"><strong>Evidence</strong> {gap.evidence}</p>
+                                      {gap.cited_insights?.length > 0 && (
+                                        <ul className="gap-citations" aria-label="Cited insights">
+                                          {gap.cited_insights.map((insight, index) => (
+                                            <li key={`${insight.paper_id}-${index}`}>
+                                              <strong>{insight.title}</strong>
+                                              <p>{insight.claim}</p>
+                                              <blockquote>{insight.evidence_quote}</blockquote>
+                                              <EvidenceCitation insight={insight} />
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                      <p className="gap-review-status">Status: {gap.review_status}</p>
+                                      <button type="button" onClick={() => reviewGap(job.id, index, 'approved')}>
+                                        Approve
+                                      </button>
+                                      <button className="gap-reject" type="button" onClick={() => reviewGap(job.id, index, 'rejected')}>
+                                        Reject
+                                      </button>
+                                    </div>
+                                  ))
+                                )}
+                              </section>
                             )}
-                            <div className="paper-pdf">
-                              <span role="status">
-                                {checking ? 'Checking PDF…' : pdfStatusLabels[pdfStatus]}
-                                {!checking && paper.abstract && (pdfStatus === 'no_pdf' || pdfStatus === 'unavailable') &&
-                                  ' · Abstract fallback'}
-                              </span>
-                              {pdfActionLabels[pdfStatus] && (
-                                <button
-                                  type="button"
-                                  disabled={checkingPdf !== null || analyzingJob === job.id}
-                                  onClick={() => checkPaperPdf(job.id, paper.id)}
-                                >
-                                  {pdfActionLabels[pdfStatus]}
-                                </button>
-                              )}
-                            </div>
-                            {paper.abstract && <details className="paper-abstract"><summary>Read abstract</summary><p>{paper.abstract}</p></details>}
-                          </li>
-                          )
-                        })}
-                      </ul>
-                      <ListPagination page={Math.min(paperPage, Math.ceil(papersByJob[job.id].length / itemsPerPage))} count={papersByJob[job.id].length} onChange={setPaperPage} label="Saved papers pages" />
+                            {summaryByJob[job.id] && (
+                              <section className="summary">
+                                <h4>Research summary</h4>
+                                <ResearchMarkdown>{summaryByJob[job.id].summary}</ResearchMarkdown>
+                              </section>
+                            )}
+                            {summaryByJob[job.id] && (
+                              <button
+                                type="button"
+                                disabled={generatingReportJob === job.id}
+                                onClick={() => generateReport(job.id)}
+                              >
+                                {generatingReportJob === job.id ? 'Generating report…' : 'Generate report'}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
                 )}
               </li>
-            ))}
+            })}
           </ul>}
         </div>
 

@@ -1,8 +1,8 @@
 from datetime import datetime
 from enum import Enum
 from uuid import UUID
-from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.services.pdf_ingestion import PdfIngestionStatus
 from app.services.insight_extraction import CitedInsight
@@ -15,22 +15,38 @@ class ResearchJobStatus(str, Enum):
     FAILED = "FAILED"
 
 
+PaperSearchTerms = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class ResearchJobCreate(BaseModel):
     topic: str = Field(
         min_length=5,
         max_length=500,
-        description="The academic research topic",
+        description="The research question or topic used for analysis",
     )
+    search_terms: PaperSearchTerms | None = None
+
+
 class ResearchJobUpdate(BaseModel):
     topic: str = Field(
         min_length=5,
         max_length=500,
-        description="The updated academic research topic",
+        description="The updated research question or topic used for analysis",
     )
+    search_terms: PaperSearchTerms | None = Field(
+        default=None,
+        description="Omit to keep saved terms or send null to search using the research question",
+    )
+
+
+class ResearchJobSearchTermsUpdate(BaseModel):
+    search_terms: PaperSearchTerms | None
+
 
 class ResearchJobResponse(BaseModel):
     id: UUID
     topic: str
+    search_terms: str | None = None
     status: ResearchJobStatus
     created_at: datetime
 class ResearchSummaryRequest(BaseModel):
@@ -56,7 +72,7 @@ class PaperSearchRequest(BaseModel):
     )
     refine_query: bool = Field(
         default=False,
-        description="Use the Paper Discovery Agent to refine the job topic before searching",
+        description="Refine the research question before searching when no search terms are saved",
     )
 class LinkedPaperSummaryRequest(BaseModel):
     paper_ids: list[UUID] = Field(

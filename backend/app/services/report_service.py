@@ -1,10 +1,12 @@
 import re
+from collections.abc import Sequence
 from uuid import UUID
 
 from app.models.research_gap_analysis import ResearchGapAnalysis
 from app.models.research_paper import ResearchPaper
+from app.models.research_paper_insights import ResearchPaperInsights
 from app.models.research_summary import ResearchSummary
-from app.services.insight_extraction import pdf_page_url
+from app.services.insight_extraction import CitedInsight, pdf_page_url
 
 
 def build_report(
@@ -13,6 +15,7 @@ def build_report(
     summary_paper_ids: list[UUID],
     analysis: ResearchGapAnalysis | None,
     papers: list[ResearchPaper],
+    saved_insights: Sequence[ResearchPaperInsights] = (),
 ) -> str:
     gaps = analysis.gaps if analysis is not None else []
     approved = [gap for gap in gaps if gap.get("review_status") == "approved"]
@@ -55,6 +58,15 @@ def build_report(
         + ".",
         "",
     ]
+    insights_by_paper = {
+        record.paper_id: [
+            CitedInsight.model_validate(insight) for insight in record.insights
+            if UUID(insight["paper_id"]) == record.paper_id
+        ]
+        for record in saved_insights
+        if record.topic == topic and record.paper_id in citation_numbers
+    }
+    lines.extend(_cross_paper_sections(source_ids, papers_by_id, citation_numbers, insights_by_paper))
     if analysis is not None:
         if approved:
             lines.extend(["## Reviewed research gaps", ""])
@@ -82,16 +94,9 @@ def build_report(
         ])
         for insight in insights:
             citation = citation_numbers[UUID(insight["paper_id"])]
-            quote = re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~=&])", r"\\\1", insight["evidence_quote"])
-            page_number = insight.get("page_number")
-            label = f"Abstract quote [{citation}]"
-            if page_number:
-                url = pdf_page_url(insight.get("pdf_url"), page_number)
-                page_label = f"PDF page {page_number}"
-                label = f"[{page_label}](<{url}>)" if url else page_label
-                label += f" [{citation}]"
+            quote = _escape_markdown(insight["evidence_quote"])
             lines.extend([
-                label,
+                _evidence_label(citation, insight.get("page_number"), insight.get("pdf_url")),
                 "",
                 *(f"> {line}" for line in quote.splitlines()),
                 "",
@@ -119,8 +124,91 @@ def build_report(
             if has_pdf_evidence else "This report is based on paper abstracts."
         ),
     ])
+    if any(insights_by_paper.values()):
+        lines[-1] = (
+            "The summary is based on paper abstracts. The literature review and methods comparison "
+            "use saved verified quotes from the selected sources' PDF pages or abstracts."
+        )
+        if approved:
+            lines[-1] += " Reviewed gaps cite their supporting evidence."
     if approved:
         lines[-1] += (
             " The gaps are reviewed proposals, not proof of absence in the wider literature."
         )
     return "\n".join(lines)
+
+
+def _escape_markdown(text: str) -> str:
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~=&])", r"\\\1", text)
+
+
+def _inline(text: str) -> str:
+    return _escape_markdown(" ".join(text.split()))
+
+
+def _evidence_label(citation: int, page_number: int | None, pdf_url: str | None) -> str:
+    if not page_number:
+        return f"Abstract quote [{citation}]"
+    url = pdf_page_url(pdf_url, page_number)
+    label = f"PDF page {page_number}"
+    return f"[{label}](<{url}>) [{citation}]" if url else f"{label} [{citation}]"
+
+
+def _cross_paper_sections(
+    source_ids: list[UUID],
+    papers: dict[UUID, ResearchPaper],
+    numbers: dict[UUID, int],
+    insights_by_paper: dict[UUID, list[CitedInsight]],
+) -> list[str]:
+    insights = [insight for paper_id in source_ids for insight in insights_by_paper.get(paper_id, [])]
+    covered = len({insight.paper_id for insight in insights})
+    lines = [
+        "## Literature review",
+        "",
+        f"Saved verified insights were available for {covered} of {len(source_ids)} report sources.",
+        "",
+    ]
+    review_categories = (
+        ("research_problem", "Research questions and problems"),
+        ("finding", "Findings"),
+        ("limitation", "Limitations"),
+        ("future_direction", "Future directions"),
+    )
+    for category, title in review_categories:
+        matching = [insight for insight in insights if insight.category == category]
+        if not matching:
+            continue
+        lines.extend([f"### {title}", ""])
+        for insight in matching:
+            number = numbers[insight.paper_id]
+            label = _evidence_label(number, insight.page_number, insight.pdf_url)
+            lines.extend([
+                f"- **{_inline(papers[insight.paper_id].title)}.** {_inline(insight.claim)} {label}",
+                "",
+                *(f"  > {line}" for line in _escape_markdown(insight.evidence_quote).splitlines()),
+                "",
+            ])
+    if not any(insight.category != "methodology" for insight in insights):
+        lines.extend(["No saved findings, research problems, limitations, or future directions were available.", ""])
+
+    lines.extend(["## Methods comparison", ""])
+    if not any(insight.category == "methodology" for insight in insights):
+        return lines + ["No verified methods were available for the report sources.", ""]
+
+    lines.extend([
+        "| Paper | Reported method | Verified evidence |",
+        "| --- | --- | --- |",
+    ])
+    for paper_id in source_ids:
+        number = numbers[paper_id]
+        paper = f"{_inline(papers[paper_id].title)} [{number}]"
+        methods = [
+            insight for insight in insights_by_paper.get(paper_id, [])
+            if insight.category == "methodology"
+        ]
+        if not methods:
+            lines.append(f"| {paper} | No verified method saved | |")
+        for insight in methods:
+            label = _evidence_label(number, insight.page_number, insight.pdf_url)
+            lines.append(f"| {paper} | {_inline(insight.claim)} | “{_inline(insight.evidence_quote)}” · {label} |")
+    return lines + [""]

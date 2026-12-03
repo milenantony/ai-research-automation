@@ -21,6 +21,10 @@ from app.services.providers.gemini_embeddings import GeminiEmbeddingProvider
 Nonblank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+class InsightCitationError(LLMProviderError):
+    """The model returned claims, but their citations could not be verified."""
+
+
 class Insight(BaseModel):
     category: Literal["research_problem", "methodology", "finding", "limitation", "future_direction"]
     claim: Nonblank
@@ -174,4 +178,4 @@ Passages: {evidence}
         if insights or not batch.insights:
             return insights
 
-    raise LLMProviderError("Insight citation does not match the retrieved evidence")
+    raise InsightCitationError("Insight citation does not match the retrieved evidence")

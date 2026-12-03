@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -6,6 +7,7 @@ from sqlalchemy import select
 
 from app.models.research_gap_analysis import ResearchGapAnalysis
 from app.models.research_paper import ResearchPaper
+from app.models.research_paper_insights import ResearchPaperInsights
 from app.models.research_summary import ResearchSummary
 from app.services.paper_retrieval.arxiv import ArxivClient
 from app.services.paper_retrieval.semantic_scholar import SemanticScholarClient
@@ -168,6 +170,10 @@ def test_report_can_be_generated_without_gaps(client, db_session, with_empty_ana
     report = response.json()["report"]
     assert "Summary of the study." in report
     assert "DOI: 10.1234/example" in report
+    assert "## Literature review" in report
+    assert "Saved verified insights were available for 0 of 1 report sources." in report
+    assert "## Methods comparison" in report
+    assert "No verified methods were available" in report
     assert "Reviewed research gaps" not in report
     assert ("No gaps identified." in report) is with_empty_analysis
     assert client.get(f"{job_path}/reports/latest").json() == {"report": report}
@@ -178,3 +184,94 @@ def test_report_can_be_generated_without_gaps(client, db_session, with_empty_ana
     )
     assert response.status_code == 404
     assert client.get(f"{job_path}/reports/latest").json() == {"report": report}
+
+
+
+def test_report_compares_current_verified_insights_from_cited_papers(client, db_session):
+    topic = "Solar forecasting"
+    job_id = UUID(client.post("/research-jobs", json={"topic": topic}).json()["id"])
+    other_job_id = UUID(client.post("/research-jobs", json={"topic": topic}).json()["id"])
+    first, second, stale, extra = [
+        ResearchPaper(source="arxiv", external_id=str(uuid4()), title=title)
+        for title in ("Satellite | study", "Station study", "Earlier study", "Uncited study")
+    ]
+    db_session.add_all([first, second, stale, extra])
+    db_session.flush()
+    PaperService.link_papers_to_job(db_session, job_id, [first, second, stale, extra])
+    PaperService.link_papers_to_job(db_session, other_job_id, [first])
+    save_linked_paper_summary(db_session, job_id, "Summary of selected studies.", [first.id, stale.id])
+    analysis = ResearchGapAnalysis(
+        job_id=job_id,
+        topic=topic,
+        selected_paper_ids=[str(second.id), str(extra.id)],
+        gaps=[{
+            "category": "author_reported_limitation",
+            "description": "Limited station coverage.",
+            "supporting_paper_ids": [str(second.id)],
+            "evidence": "The abstract describes limited coverage.",
+            "review_status": "approved",
+        }],
+    )
+    db_session.add(analysis)
+
+    def insight(paper, category, claim, quote, *, page=None):
+        return {
+            "category": category,
+            "claim": claim,
+            "paper_id": str(paper.id),
+            "evidence_quote": quote,
+            "title": paper.title,
+            "source": paper.source,
+            "external_id": paper.external_id,
+            "paper_url": None,
+            "doi": None,
+            "page_number": page,
+            "pdf_url": "https://example.org/satellite.pdf" if page else None,
+        }
+
+    def saved(paper, insights, *, owner=job_id, question=topic):
+        return ResearchPaperInsights(
+            job_id=owner, paper_id=paper.id, topic=question, insights=insights,
+            generated_at=datetime.now(timezone.utc),
+        )
+
+    db_session.add_all([
+        saved(first, [
+            insight(first, "finding", "The satellite model improved forecasts.", "The forecasts improved", page=7),
+            insight(first, "methodology", "Satellite | regression", "We fit a regression\nwith satellite inputs", page=6),
+        ]),
+        saved(second, [
+            insight(second, "finding", "Errors varied by station.", "Errors varied by station"),
+            insight(second, "methodology", "Station baseline", "We use a station baseline"),
+        ]),
+        saved(stale, [insight(stale, "finding", "Stale claim", "Earlier evidence")], question="An old question"),
+        saved(extra, [insight(extra, "finding", "Uncited claim", "Extra evidence")]),
+        saved(first, [insight(first, "finding", "Other job claim", "Evidence from other job")], owner=other_job_id),
+    ])
+    db_session.commit()
+    summary_id = db_session.scalars(
+        select(ResearchSummary.id).where(ResearchSummary.job_id == job_id)
+    ).one()
+
+    path = f"/research-jobs/{job_id}/reports"
+    response = client.post(f"{path}:generate", json={
+        "summary_id": str(summary_id), "gap_analysis_id": str(analysis.id),
+    })
+    assert response.status_code == 200, response.text
+    report = response.json()["report"]
+    assert report.index("## Literature review") < report.index("## Methods comparison")
+    assert "Saved verified insights were available for 2 of 3 report sources." in report
+    assert "### Findings" in report
+    assert "The forecasts improved" in report
+    assert "[PDF page 7](<https://example.org/satellite.pdf#page=7>) [1]" in report
+    assert "Errors varied by station" in report
+    assert "Abstract quote [3]" in report
+    assert r"| Satellite \| study [1] | Satellite \| regression |" in report
+    assert "We fit a regression with satellite inputs" in report
+    assert "[PDF page 6](<https://example.org/satellite.pdf#page=6>) [1]" in report
+    assert "| Station study [3] | Station baseline |" in report
+    assert "| Earlier study [2] | No verified method saved | |" in report
+    assert "[3] Station study." in report
+    for excluded in ("Stale claim", "Uncited claim", "Uncited study", "Other job claim"):
+        assert excluded not in report
+    assert client.get(f"{path}/latest").json() == {"report": report}

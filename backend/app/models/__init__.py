@@ -5,6 +5,7 @@ from app.models.research_job_papers import research_job_papers
 from app.models.research_summary import ResearchSummary
 from app.models.research_summary_papers import research_summary_papers
 from app.models.research_gap_analysis import ResearchGapAnalysis
+from app.models.research_paper_insights import ResearchPaperInsights
 
 __all__ = [
     "Account",
@@ -15,4 +16,5 @@ __all__ = [
     "ResearchSummary",
     "research_summary_papers",
     "ResearchGapAnalysis",
+    "ResearchPaperInsights",
 ]

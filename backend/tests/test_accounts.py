@@ -43,6 +43,9 @@ def test_accounts_own_their_research_and_sessions(anonymous_client, db_session):
         ("GET", "/reports/latest", None),
         ("POST", "/papers:search", {"max_results": 1}),
         ("POST", "/papers:extract-insights", {"paper_ids": [str(uuid4())]}),
+        ("GET", f"/papers/{uuid4()}/insights", None),
+        ("POST", f"/papers/{uuid4()}/insights", None),
+        ("POST", f"/papers/{uuid4()}/insights:retry", None),
         ("POST", "/papers:analyze-gaps", {"paper_ids": [str(uuid4())]}),
         ("DELETE", "", None),
     ):

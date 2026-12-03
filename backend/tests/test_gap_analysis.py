@@ -1,4 +1,6 @@
 import json
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 from sqlalchemy import select
 
@@ -323,3 +325,54 @@ def test_generated_gap_cannot_approve_itself():
     )
 
     assert result.gaps[0].review_status == "pending"
+
+
+def test_gap_analysis_reuses_saved_verified_insights(client, db_session, monkeypatch):
+    from app.api.routes import research
+    from app.models import ResearchPaperInsights
+    from app.schemas.research import GapAnalysisResponse
+    from app.services.insight_extraction import InsightCitationError
+
+    topic = "Solar forecasting approaches"
+    job_id = UUID(client.post("/research-jobs", json={"topic": topic}).json()["id"])
+    saved_paper, missing_paper = [
+        ResearchPaper(source="arxiv", external_id=str(uuid4()), title=title, abstract="Solar forecasts.")
+        for title in ("Saved source", "New source")
+    ]
+    db_session.add_all([saved_paper, missing_paper])
+    db_session.flush()
+    PaperService.link_papers_to_job(db_session, job_id, [saved_paper, missing_paper])
+    insight = CitedInsight(
+        category="finding", claim="The paper studies solar forecasts.", paper_id=saved_paper.id,
+        evidence_quote="Solar forecasts.", title=saved_paper.title, source=saved_paper.source,
+        external_id=saved_paper.external_id, paper_url=None, doi=None,
+    )
+    db_session.add(ResearchPaperInsights(
+        job_id=job_id, paper_id=saved_paper.id, topic=topic,
+        insights=[insight.model_dump(mode="json")], generated_at=datetime.now(timezone.utc),
+    ))
+    db_session.commit()
+
+    agent = AsyncMock(return_value=GapAnalysisResponse(job_id=job_id, topic=topic, gaps=[]))
+    fresh = Mock(side_effect=InsightCitationError("Unverified citation"))
+    ingest = Mock()
+    monkeypatch.setattr(research, "GapAnalysisAgent", Mock(return_value=Mock(run=agent)))
+    monkeypatch.setattr(research, "passage_storage_available", Mock(return_value=True))
+    monkeypatch.setattr(research, "retrieve_and_extract_insights", fresh)
+    monkeypatch.setattr(research, "ingest_selected_pdfs", ingest)
+
+    path = f"/research-jobs/{job_id}"
+    response = client.post(f"{path}/papers:analyze-gaps", json={"paper_ids": [str(saved_paper.id)]})
+    assert response.status_code == 200, response.text
+    agent.assert_awaited_once_with(job_id, topic, [insight])
+    fresh.assert_not_called()
+    ingest.assert_not_called()
+    previous = client.get(f"{path}/gap-analyses").json()
+
+    response = client.post(f"{path}/papers:analyze-gaps", json={
+        "paper_ids": [str(saved_paper.id), str(missing_paper.id)],
+    })
+    assert response.status_code == 502, response.text
+    assert "could not verify quotes" in response.json()["detail"]
+    assert fresh.call_args.args[1:] == (job_id, topic, [missing_paper.id])
+    assert client.get(f"{path}/gap-analyses").json() == previous

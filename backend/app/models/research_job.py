@@ -26,6 +26,8 @@ class ResearchJob(Base):
         nullable=False,
     )
 
+    search_terms: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
     status: Mapped[str] = mapped_column(
         String(30),
         nullable=False,

@@ -474,6 +474,50 @@ def test_refined_search_uses_agent_query_and_preserves_job_topic(client, monkeyp
     stored_job = client.get(job_path)
     assert stored_job.status_code == 200, stored_job.text
     assert stored_job.json()["topic"] == topic
+
+
+def test_saved_search_terms_can_be_edited_and_cleared(client, monkeypatch):
+    topic = "How can we forecast solar irradiance?"
+    job = client.post(
+        "/research-jobs", json={"topic": topic, "search_terms": "  solar forecasting  "}
+    )
+    assert job.status_code == 201, job.text
+    assert job.json()["search_terms"] == "solar forecasting"
+    job_path = f"/research-jobs/{job.json()['id']}"
+
+    saved_terms = "solar irradiance time series"
+    terms_path = f"{job_path}/paper-search-terms"
+    updated = client.patch(terms_path, json={"search_terms": saved_terms})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["topic"] == topic
+    assert updated.json()["search_terms"] == saved_terms
+    unchanged = client.put(job_path, json={"topic": topic})
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json()["search_terms"] == saved_terms
+
+    invalid = client.patch(terms_path, json={"search_terms": "   "})
+    assert invalid.status_code == 422, invalid.text
+
+    arxiv_search = AsyncMock(return_value=[])
+    scholar_search = AsyncMock(return_value=[])
+    monkeypatch.setattr(ArxivClient, "search", arxiv_search)
+    monkeypatch.setattr(SemanticScholarClient, "search", scholar_search)
+
+    search = client.post(f"{job_path}/papers:search", json={"refine_query": True})
+    assert search.status_code == 200, search.text
+    arxiv_search.assert_awaited_once_with(saved_terms, max_results=10)
+    scholar_search.assert_awaited_once_with(saved_terms, max_results=10)
+    assert client.get(job_path).json()["topic"] == topic
+
+    cleared = client.patch(terms_path, json={"search_terms": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["search_terms"] is None
+    search = client.post(f"{job_path}/papers:search", json={})
+    assert search.status_code == 200, search.text
+    arxiv_search.assert_awaited_with(topic, max_results=10)
+    scholar_search.assert_awaited_with(topic, max_results=10)
+
+
 def test_refined_search_configuration_failure_stops_retrieval(client, monkeypatch):
     from unittest.mock import Mock
 

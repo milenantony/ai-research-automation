@@ -17,6 +17,7 @@ from app.schemas.research import (
     ResearchJobResponse,
     ResearchJobStatus,
     ResearchJobUpdate,
+    ResearchJobSearchTermsUpdate,
     ResearchSummaryRequest,
     ResearchSummaryResponse,
     ResearchPaperResponse,
@@ -40,7 +41,12 @@ from app.schemas.research import GapAnalysisRequest, GapAnalysisResponse
 from app.services.gap_analysis_agent import GapAnalysisAgent
 from app.services.gap_analysis_service import generate_gap_analysis
 from app.services.pdf_ingestion import ingest_selected_pdfs, pdf_ingestion_statuses
-from app.services.insight_extraction import passage_storage_available, retrieve_and_extract_insights
+from app.services.insight_extraction import (
+    CitedInsight,
+    InsightCitationError,
+    passage_storage_available,
+    retrieve_and_extract_insights,
+)
 from app.services.gap_analysis_storage import save_gap_analysis
 
 from sqlalchemy import select, update
@@ -49,6 +55,7 @@ from app.models.research_gap_analysis import ResearchGapAnalysis
 from app.schemas.research import SavedGapAnalysisResponse
 from app.schemas.research import GapReviewRequest
 from app.schemas.research import ReportRequest, ReportResponse
+from app.models.research_paper_insights import ResearchPaperInsights
 from app.services.report_service import build_report
 
 
@@ -73,6 +80,7 @@ def create_research_job(
 ) -> ResearchJob:
     job = ResearchJob(
         topic=request.topic,
+        search_terms=request.search_terms,
         owner_id=account.id,
         status=ResearchJobStatus.PENDING.value,
     )
@@ -217,6 +225,8 @@ def update_research_job(
             )
 
         job.topic = request.topic
+        if "search_terms" in request.model_fields_set:
+            job.search_terms = request.search_terms
 
         db.commit()
         db.refresh(job)
@@ -237,6 +247,26 @@ def update_research_job(
         )
 
     return job
+
+@router.patch("/{job_id}/paper-search-terms", response_model=ResearchJobResponse)
+def update_paper_search_terms(
+    job_id: UUID,
+    request: ResearchJobSearchTermsUpdate,
+    db: Session = Depends(get_db),
+) -> ResearchJob:
+    job = get_research_job(job_id=job_id, db=db)
+    job.search_terms = request.search_terms
+
+    try:
+        db.commit()
+        db.refresh(job)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to save paper search terms for job %s", job_id)
+        raise HTTPException(500, "Failed to save paper search terms") from exc
+
+    return job
+
 
 @router.delete(
     "/{job_id}",
@@ -464,11 +494,9 @@ async def search_research_job_papers(
     job = get_research_job(job_id=job_id, db=db)
 
     try:
-        topic = job.topic
-
-        search_query = topic
-        if request.refine_query:
-            search_query = await PaperDiscoveryAgent().build_search_query(topic)
+        search_query = job.search_terms or job.topic
+        if request.refine_query and job.search_terms is None:
+            search_query = await PaperDiscoveryAgent().build_search_query(job.topic)
 
         papers = await PaperRetrievalService().search_and_save(
             db=db,
@@ -666,13 +694,36 @@ def analyze_research_gaps(
     selected_papers = [papers_by_id[paper_id] for paper_id in request.paper_ids]
 
     try:
-        ingest_selected_pdfs(db, selected_papers)
-        db.commit()
-        if passage_storage_available(db):
-            _, insights = retrieve_and_extract_insights(db, job.id, job.topic, request.paper_ids)
-            response = from_thread.run(GapAnalysisAgent().run, job.id, job.topic, insights)
+        topic = job.topic
+        saved_paper_insights = {
+            record.paper_id: [CitedInsight.model_validate(insight) for insight in record.insights]
+            for record in db.scalars(select(ResearchPaperInsights).where(
+                ResearchPaperInsights.job_id == job_id,
+                ResearchPaperInsights.topic == topic,
+                ResearchPaperInsights.paper_id.in_(request.paper_ids),
+            ))
+        }
+        missing_papers = [paper for paper in selected_papers if paper.id not in saved_paper_insights]
+        retrieval_available = bool(missing_papers) and passage_storage_available(db)
+        if retrieval_available or not missing_papers:
+            if retrieval_available:
+                ingest_selected_pdfs(db, missing_papers)
+                db.commit()
+                missing_ids = [paper.id for paper in missing_papers]
+                _, fresh_insights = retrieve_and_extract_insights(db, job_id, topic, missing_ids)
+                saved_paper_insights.update({paper_id: [] for paper_id in missing_ids})
+                for insight in fresh_insights:
+                    saved_paper_insights[insight.paper_id].append(insight)
+            insights = [
+                insight
+                for paper_id in request.paper_ids
+                for insight in saved_paper_insights[paper_id]
+            ]
+            response = from_thread.run(GapAnalysisAgent().run, job_id, topic, insights)
         else:
-            response = generate_gap_analysis(job.id, job.topic, selected_papers)
+            ingest_selected_pdfs(db, selected_papers)
+            db.commit()
+            response = generate_gap_analysis(job_id, topic, selected_papers)
         save_gap_analysis(db, response, request.paper_ids)
         db.commit()
         return response
@@ -682,6 +733,16 @@ def analyze_research_gaps(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="LLM configuration error",
+        ) from exc
+    except InsightCitationError as exc:
+        db.rollback()
+        logger.warning("Unverified citations during gap analysis for job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "PaperX could not verify quotes for the selected papers without saved insights. "
+                "Open Paper insights to generate or retry them, or select papers with verified insights."
+            ),
         ) from exc
     except LLMProviderError as exc:
         db.rollback()
@@ -832,12 +893,23 @@ def generate_research_report(
             .order_by(research_summary_papers.c.position)
         ).all()
         papers = PaperService.papers_for_job(db, job_id).all()
+        candidate_ids = set(summary_paper_ids)
+        if analysis is not None:
+            candidate_ids.update(UUID(paper_id) for paper_id in analysis.selected_paper_ids)
+        saved_insights = db.scalars(
+            select(ResearchPaperInsights).where(
+                ResearchPaperInsights.job_id == job_id,
+                ResearchPaperInsights.topic == job.topic,
+                ResearchPaperInsights.paper_id.in_(candidate_ids),
+            )
+        ).all()
         report = build_report(
             topic=job.topic,
             summary=summary,
             summary_paper_ids=summary_paper_ids,
             analysis=analysis,
             papers=papers,
+            saved_insights=saved_insights,
         )
         job.report_markdown = report
         job.status = "COMPLETED"

@@ -177,11 +177,29 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
     )
     assert decision.status_code == 200, decision.text
 
+    for paper, method, finding, quote in (
+        (solar, "Satellite imagery model", "Imagery supports solar forecasts.", "solar forecasts from satellite imagery"),
+        (battery, "Battery storage model", "The study considers storage.", "battery storage"),
+    ):
+        llm.generate.return_value = json.dumps({"insights": [
+            {
+                "category": category, "claim": claim, "paper_id": str(paper.id),
+                "passage_number": 1, "evidence_quote": quote,
+            }
+            for category, claim in (("methodology", method), ("finding", finding))
+        ]})
+        saved_insights = client.post(f"{root}/papers/{paper.id}/insights")
+        assert saved_insights.status_code == 200, saved_insights.text
+        assert len(saved_insights.json()["insights"]) == 2
+    llm.generate.return_value = json.dumps({"insights": [{
+        **payload["insights"][0], "passage_number": 1,
+    }]})
+
     summary_llm = Mock()
     summary_llm.generate.return_value = "The study uses satellite imagery for solar forecasts."
     monkeypatch.setattr(research_workflow, "LLMService", lambda: summary_llm)
     summary = client.post(
-        f"{root}/papers:generate-summary", json={"paper_ids": [str(solar.id)]}
+        f"{root}/papers:generate-summary", json={"paper_ids": [str(solar.id), str(battery.id)]}
     )
     assert summary.status_code == 200, summary.text
     summaries = client.get(f"{root}/summaries").json()
@@ -195,6 +213,9 @@ def test_selected_abstracts_are_embedded_once_and_retrieved_in_scope(
     assert latest.json() == {"report": report.json()["report"]}
     assert client.get(root).json()["status"] == "COMPLETED"
     markdown = latest.json()["report"]
+    assert "Saved verified insights were available for 2 of 2 report sources." in markdown
+    assert "Satellite imagery model" in markdown
+    assert "Battery storage model" in markdown
     assert "Assess transfer to other imagery sources." in markdown
     assert "> solar forecasts from satellite imagery" in markdown
     assert f"[PDF page 7](<{source_page_url}>) [1]" in markdown
