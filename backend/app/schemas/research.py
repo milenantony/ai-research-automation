@@ -58,11 +58,19 @@ class ResearchJobSearchTermsUpdate(BaseModel):
     search_terms: PaperSearchTerms | None
 
 
+OptionalReportSection = Literal["literature_review", "methods_comparison", "research_gaps"]
+
+
+class ReportPreferencesUpdate(BaseModel):
+    hidden_report_sections: set[OptionalReportSection]
+
+
 class ResearchJobResponse(BaseModel):
     id: UUID
     topic: str
     search_terms: str | None = None
     research_scope: str | None = None
+    hidden_report_sections: list[OptionalReportSection] = Field(default_factory=list)
     status: ResearchJobStatus
     created_at: datetime
 class ResearchSummaryRequest(BaseModel):

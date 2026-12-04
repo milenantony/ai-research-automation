@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, JSON, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +40,7 @@ class ResearchJob(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+    hidden_report_sections: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     report_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
     report_revision: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     report_review_status: Mapped[str | None] = mapped_column(String(24), nullable=True)

@@ -331,6 +331,84 @@ function JobSettings({ job, onUpdate, onDelete }) {
   )
 }
 
+const reportSections = [
+  ['literature_review', 'Literature review', 'Findings, limitations, and open questions from your sources.'],
+  ['methods_comparison', 'Methods comparison', 'A side-by-side view of reported methods and supporting quotes.'],
+  ['research_gaps', 'Reviewed research gaps', 'The gaps you approved and the evidence behind them.'],
+]
+
+function ReportPreferences({ job, onSave }) {
+  const saved = job.hidden_report_sections ?? []
+  const [hidden, setHidden] = useState(saved)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const changed = reportSections.some(([id]) => saved.includes(id) !== hidden.includes(id))
+
+  async function save(event) {
+    event.preventDefault()
+    setBusy(true)
+    setMessage('')
+    setError('')
+    try {
+      const response = await fetch(`/research-jobs/${job.id}/report-preferences`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hidden_report_sections: hidden }),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok || !Array.isArray(result?.hidden_report_sections)) {
+        throw new Error('Could not save report preferences. Try again.')
+      }
+      onSave(result.hidden_report_sections)
+      setHidden(result.hidden_report_sections)
+      setMessage('Preferences saved for the next report draft.')
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className="job-settings report-preferences">
+      <summary>
+        <span>Report preferences</span>
+        <span className="report-section-count">{reportSections.length - saved.length} of {reportSections.length} optional sections</span>
+      </summary>
+      <form onSubmit={save}>
+        <fieldset disabled={busy}>
+          <legend>Include in your next draft</legend>
+          <div className="report-section-options">
+            {reportSections.map(([id, label, description]) => (
+              <label className="report-section-option" key={id}>
+                <input type="checkbox" checked={!hidden.includes(id)} aria-labelledby={`report-section-${id}`}
+                  aria-describedby={`report-section-${id}-description`} onChange={(event) => {
+                    setHidden(event.target.checked ? hidden.filter((section) => section !== id) : [...hidden, id])
+                    setMessage('')
+                    setError('')
+                  }} />
+                <span>
+                  <strong id={`report-section-${id}`}>{label}</strong>
+                  <span id={`report-section-${id}-description`}>{description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <p className="report-preferences-help">The summary and references are always included. Generate a new draft to apply your choices to the report and PDF.</p>
+        <div className="report-preferences-actions">
+          <button className="primary-action" type="submit" disabled={busy || !changed}>
+            {busy ? 'Saving…' : 'Save report preferences'}
+          </button>
+          {message && <p role="status">{message}</p>}
+        </div>
+        {error && <p role="alert" className="error">{error}</p>}
+      </form>
+    </details>
+  )
+}
+
 function ReportReview({ jobId }) {
   const [review, setReview] = useState(null)
   const [note, setNote] = useState('')
@@ -1156,7 +1234,7 @@ if (route !== '#/workspace' && route !== '#/workspace/' && !jobRoute) {
             </div>
             <div>
               <dt>Open and export saved reports</dt>
-              <dd>View each job's latest report on a dedicated page with references and a PDF export button.</dd>
+              <dd>Choose which optional sections to include, review the saved report, and export it as a PDF.</dd>
             </div>
           </dl>
           <details className="home-faq">
@@ -1342,6 +1420,12 @@ if (route !== '#/workspace' && route !== '#/workspace/' && !jobRoute) {
                       setJobPage(1)
                       window.location.hash = '#/workspace'
                     }} />
+                )}
+                {!viewingReport && (
+                  <ReportPreferences key={job.id} job={job} onSave={(sections) => {
+                    setJobs((previous) => previous.map((item) => item.id === job.id
+                      ? { ...item, hidden_report_sections: sections } : item))
+                  }} />
                 )}
                 {!viewingReport && !discoveryPending && <form className="create-form job-search-form" onSubmit={(event) => {
                   event.preventDefault()

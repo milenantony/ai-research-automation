@@ -349,6 +349,10 @@ def test_partial_completion_requires_verified_evidence_and_records_omissions(
     analyze = AsyncMock(return_value=GapAnalysisResponse(job_id=job_id, topic=created["topic"], gaps=[]))
     monkeypatch.setattr(research, "GapAnalysisAgent", Mock(return_value=Mock(run=analyze)))
     assert client.get(f"{root}/workflow").json()["can_continue_partial"] is bool(verified_count)
+    settings = client.patch(f"{root}/report-preferences", json={
+        "hidden_report_sections": ["literature_review", "methods_comparison", "research_gaps"],
+    })
+    assert settings.status_code == 200, settings.text
     result = client.post(f"{root}/workflow:continue-partial")
     if not verified_count:
         assert result.status_code == 409
@@ -368,6 +372,9 @@ def test_partial_completion_requires_verified_evidence_and_records_omissions(
     assert insight.paper_id == papers[0].id
 
     report = client.get(f"{root}/reports/latest").json()["report"]
+    assert "## Literature review" not in report and "## Methods comparison" not in report
+    assert "## Research gaps" not in report
+    assert "## Research summary" in report and "## References" in report
     body, omissions = report.split("## Papers omitted from this report")
     assert "Verified Study" in body and "Unavailable Study" not in body and "Empty Study" not in body
     assert "Unavailable Study" in omissions and "Provider refused this paper" in omissions

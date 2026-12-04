@@ -57,7 +57,7 @@ from sqlalchemy import select, update
 from app.models.research_gap_analysis import ResearchGapAnalysis
 from app.schemas.research import SavedGapAnalysisResponse
 from app.schemas.research import GapReviewRequest
-from app.schemas.research import ReportRequest, ReportResponse
+from app.schemas.research import ReportPreferencesUpdate, ReportRequest, ReportResponse
 from app.models.research_paper_insights import ResearchPaperInsights
 from app.models.research_workflow_run import ResearchWorkflowRun
 from app.schemas.research import ReportReviewRequest, ReportReviewResponse
@@ -277,6 +277,21 @@ def update_research_job(
         )
 
     return job
+
+@router.patch("/{job_id}/report-preferences", response_model=ReportPreferencesUpdate)
+def save_report_preferences(
+    job_id: UUID, request: ReportPreferencesUpdate, db: Session = Depends(get_db),
+) -> ReportPreferencesUpdate:
+    try:
+        job = get_research_job(job_id=job_id, db=db)
+        job.hidden_report_sections = sorted(request.hidden_report_sections)
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to save report preferences for job %s", job_id)
+        raise HTTPException(500, "Failed to save report preferences") from exc
+    return request
+
 
 @router.patch("/{job_id}/paper-search-terms", response_model=ResearchJobResponse)
 def update_paper_search_terms(
@@ -980,6 +995,7 @@ def prepare_research_report(
                 )
 
         _lock_workflow_question(db, workflow)
+        db.refresh(job, attribute_names=["hidden_report_sections"], with_for_update=True)
         report = ReportCompilationAgent().run(db, job, summary, analysis)
         job.report_markdown = report
         job.report_revision = uuid4()

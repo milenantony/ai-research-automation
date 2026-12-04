@@ -121,6 +121,33 @@ def test_report_uses_only_approved_gaps_and_cites_sources(
     assert "Unreviewed proposal." not in summary_report
     assert "Reviewed research gaps" not in summary_report
     assert client.get(latest_path).json() == {"report": summary_report}
+    preferences_path = f"{job_path}/report-preferences"
+    assert job["hidden_report_sections"] == []
+    assert client.patch(preferences_path, json={"hidden_report_sections": ["references"]}).status_code == 422
+    analysis.gaps = [{**analysis.gaps[0], "review_status": "approved"}]
+    db_session.commit()
+    for hidden, heading in (
+        ("literature_review", "## Literature review"),
+        ("methods_comparison", "## Methods comparison"),
+        ("research_gaps", "## Reviewed research gaps"),
+    ):
+        old_report = client.get(latest_path).json()["report"]
+        saved = client.patch(preferences_path, json={"hidden_report_sections": [hidden]})
+        assert saved.status_code == 200, saved.text
+        assert client.get(job_path).json()["hidden_report_sections"] == [hidden]
+        assert client.get(latest_path).json()["report"] == old_report
+        generated = client.post(f"{job_path}/reports:generate", json=request)
+        assert generated.status_code == 200, generated.text
+        markdown = generated.json()["report"]
+        assert heading not in markdown
+        assert "## Research summary" in markdown
+        assert "## References" in markdown and "DOI: 10.1234/example" in markdown
+        assert len([title for title in ("## Literature review", "## Methods comparison",
+                                       "## Reviewed research gaps") if title in markdown]) == 2
+    assert client.patch(preferences_path, json={"hidden_report_sections": []}).status_code == 200
+    restored = client.post(f"{job_path}/reports:generate", json=request).json()["report"]
+    assert restored == report
+
     other_job = client.post(
         "/research-jobs", json={"topic": "Wind forecasting"}
     ).json()

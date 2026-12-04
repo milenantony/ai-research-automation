@@ -45,4 +45,5 @@ class ReportCompilationAgent:
             papers=papers,
             omissions=omissions,
             saved_insights=saved_insights,
+            hidden_sections=job.hidden_report_sections,
         )

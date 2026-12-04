@@ -17,7 +17,7 @@ const steps = [
   },
   {
     title: 'Review the draft and save a PDF',
-    description: 'Open View saved report to see the literature review, methods comparison, and references. Approve the draft or leave feedback, then use Save report as PDF to export it.',
+    description: 'Choose optional sections under Report preferences, then generate a draft. Open View saved report to approve it or leave feedback. Use Save report as PDF to export the draft.',
   },
 ]
 

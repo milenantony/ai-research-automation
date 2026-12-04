@@ -16,8 +16,14 @@ def build_report(
     analysis: ResearchGapAnalysis | None,
     papers: list[ResearchPaper],
     saved_insights: Sequence[ResearchPaperInsights] = (),
-    *, omissions: Mapping[UUID, str] | None = None,
+    *,
+    omissions: Mapping[UUID, str] | None = None,
+    hidden_sections: Sequence[str] = (),
 ) -> str:
+    show_literature = "literature_review" not in hidden_sections
+    show_methods = "methods_comparison" not in hidden_sections
+    if "research_gaps" in hidden_sections:
+        analysis = None
     gaps = analysis.gaps if analysis is not None else []
     approved = [gap for gap in gaps if gap.get("review_status") == "approved"]
     selected_ids = set(analysis.selected_paper_ids) if analysis is not None else set()
@@ -67,7 +73,10 @@ def build_report(
         for record in saved_insights
         if record.topic == topic and record.paper_id in citation_numbers
     }
-    lines.extend(_cross_paper_sections(source_ids, papers_by_id, citation_numbers, insights_by_paper))
+    if show_literature:
+        lines.extend(_literature_review(source_ids, papers_by_id, citation_numbers, insights_by_paper))
+    if show_methods:
+        lines.extend(_methods_comparison(source_ids, papers_by_id, citation_numbers, insights_by_paper))
     if analysis is not None:
         if approved:
             lines.extend(["## Reviewed research gaps", ""])
@@ -125,13 +134,17 @@ def build_report(
             if has_pdf_evidence else "This report is based on paper abstracts."
         ),
     ])
-    if any(insights_by_paper.values()):
-        lines[-1] = (
-            "The summary is based on paper abstracts. The literature review and methods comparison "
-            "use saved verified quotes from the selected sources' PDF pages or abstracts."
-        )
-        if approved:
-            lines[-1] += " Reviewed gaps cite their supporting evidence."
+    if show_literature or show_methods:
+        categories = {insight.category for insights in insights_by_paper.values() for insight in insights}
+        uses_literature = show_literature and bool(categories - {"methodology"})
+        uses_methods = show_methods and "methodology" in categories
+        if uses_literature or uses_methods:
+            lines[-1] = (
+                "The summary is based on paper abstracts. The evidence sections use saved verified quotes "
+                "from the selected sources' PDF pages or abstracts."
+            )
+            if approved:
+                lines[-1] += " Reviewed gaps cite their supporting evidence."
     if approved:
         lines[-1] += (
             " The gaps are reviewed proposals, not proof of absence in the wider literature."
@@ -164,7 +177,7 @@ def _evidence_label(citation: int, page_number: int | None, pdf_url: str | None)
     return f"[{label}](<{url}>) [{citation}]" if url else f"{label} [{citation}]"
 
 
-def _cross_paper_sections(
+def _literature_review(
     source_ids: list[UUID],
     papers: dict[UUID, ResearchPaper],
     numbers: dict[UUID, int],
@@ -201,8 +214,17 @@ def _cross_paper_sections(
     if not any(insight.category != "methodology" for insight in insights):
         lines.extend(["No saved findings, research problems, limitations, or future directions were available.", ""])
 
-    lines.extend(["## Methods comparison", ""])
-    if not any(insight.category == "methodology" for insight in insights):
+    return lines
+
+
+def _methods_comparison(
+    source_ids: list[UUID],
+    papers: dict[UUID, ResearchPaper],
+    numbers: dict[UUID, int],
+    insights_by_paper: dict[UUID, list[CitedInsight]],
+) -> list[str]:
+    lines = ["## Methods comparison", ""]
+    if not any(insight.category == "methodology" for insights in insights_by_paper.values() for insight in insights):
         return lines + ["No verified methods were available for the report sources.", ""]
 
     lines.extend([
