@@ -2,7 +2,7 @@ from app.services.research_workflow import ResearchWorkflow
 import logging
 from uuid import UUID, uuid4
 from anyio import from_thread
-from fastapi import APIRouter, Depends, HTTPException, status ,Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.dependencies import get_db
@@ -62,6 +62,7 @@ from app.models.research_paper_insights import ResearchPaperInsights
 from app.models.research_workflow_run import ResearchWorkflowRun
 from app.schemas.research import ReportReviewRequest, ReportReviewResponse
 from app.services.report_compilation_agent import ReportCompilationAgent
+from app.services.workflow_lock import lock_workflow_request
 
 
 logger = logging.getLogger(__name__)
@@ -242,7 +243,18 @@ def update_research_job(
                 detail="Research job not found",
             )
 
+        if request.topic != job.topic:
+            if not lock_workflow_request(db, job_id):
+                raise HTTPException(409, "Wait for the workflow to finish before changing the question.")
+            has_outputs = job.report_markdown or any(
+                db.scalar(select(model.job_id).where(model.job_id == job.id).limit(1))
+                for model in (ResearchSummary, ResearchGapAnalysis, ResearchWorkflowRun)
+            )
+            if has_outputs:
+                raise HTTPException(409, "Create a new job to change the question once analysis or a report exists.")
         job.topic = request.topic
+        if "research_scope" in request.model_fields_set:
+            job.research_scope = request.research_scope
         if "search_terms" in request.model_fields_set:
             job.search_terms = request.search_terms
 
@@ -309,6 +321,8 @@ def delete_research_job(
                 detail="Research job not found",
             )
 
+        if not lock_workflow_request(db, job_id):
+            raise HTTPException(409, "Wait for the workflow to finish before deleting this job.")
         db.delete(job)
         db.commit()
 
@@ -387,7 +401,7 @@ def _generate_summary(
         )
         
 
-    except LLMConfigurationError:
+    except LLMConfigurationError as exc:
         logger.exception(
             "LLM configuration error for research job: %s",
             job_id,
@@ -396,9 +410,9 @@ def _generate_summary(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="LLM configuration error",
-        )
+        ) from exc
 
-    except LLMProviderError:
+    except LLMProviderError as exc:
         logger.exception(
             "LLM provider error for research job: %s",
             job_id,
@@ -407,7 +421,7 @@ def _generate_summary(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="LLM provider request failed",
-        )
+        ) from exc
 
     except ValueError as exc:
         logger.warning(
@@ -507,7 +521,15 @@ def retry_paper_pdf(
 async def search_research_job_papers(
     job_id: UUID,
     request: PaperSearchRequest,
+    response: Response,
     db: Session = Depends(get_db),
+) -> list[ResearchPaperResponse]:
+    return await discover_job_papers(db, job_id, request, response)
+
+
+async def discover_job_papers(
+    db: Session, job_id: UUID, request: PaperSearchRequest, response: Response,
+    *, workflow: ResearchWorkflowRun | None = None,
 ) -> list[ResearchPaperResponse]:
     job = get_research_job(job_id=job_id, db=db)
 
@@ -516,11 +538,16 @@ async def search_research_job_papers(
         if request.refine_query and job.search_terms is None:
             search_query = await PaperDiscoveryAgent().build_search_query(job.topic)
 
-        papers = await PaperRetrievalService().search_and_save(
-            db=db,
-            topic=search_query,
-            max_results=request.max_results,
-        )
+        retrieval = PaperRetrievalService()
+        papers = await retrieval.search_and_save(db=db, topic=search_query, max_results=request.max_results)
+        words = search_query.replace('"', '').split()
+        if not papers and request.broaden_if_empty and len(words) > 2:
+            # Try the leading concepts once and keep the original saved terms.
+            broader_query = " ".join(words[:min(3, len(words) - 1)])
+            papers = await retrieval.search_and_save(
+                db=db, topic=broader_query, max_results=request.max_results,
+            )
+            response.headers["X-PaperX-Search-Retried"] = "true"
         db.execute(
             update(ResearchJob)
             .where(
@@ -531,9 +558,16 @@ async def search_research_job_papers(
         )
         unique_papers = {paper.id: paper for paper in papers}
         PaperService.link_papers_to_job(db, job_id, unique_papers.values())
-        response = paper_responses(db, list(unique_papers.values()))
+        results = paper_responses(db, list(unique_papers.values()))
+        if workflow is not None:
+            _lock_workflow_question(db, workflow)
+            workflow.stage = "select_papers"
+            workflow.retry_count = 0
+            workflow.status = "paused"
+            if not results:
+                workflow.error = "No papers found. Edit the search terms and try another search."
         db.commit()
-        return response
+        return results
     except LLMConfigurationError as exc:
         db.rollback()
         logger.exception("Paper discovery configuration failed for job %s", job_id)
@@ -639,6 +673,7 @@ def prepare_linked_paper_summary(
         if workflow is not None:
             workflow.summary_id = summary.id
             workflow.stage = "gaps"
+            workflow.retry_count = 0
         db.commit()
     except SQLAlchemyError as exc:
         db.rollback()
@@ -774,6 +809,7 @@ def prepare_research_gaps(
         if workflow is not None:
             workflow.gap_analysis_id = analysis.id
             workflow.stage = "review_gaps"
+            workflow.retry_count = 0
         db.commit()
         return response
     except LLMConfigurationError as exc:
@@ -951,6 +987,7 @@ def prepare_research_report(
         job.status = "COMPLETED"
         if workflow is not None:
             workflow.stage = "report"
+            workflow.retry_count = 0
             workflow.status = "completed"
         db.commit()
     except ValueError as exc:

@@ -1,3 +1,5 @@
+import json
+import re
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -78,15 +80,13 @@ class ArxivClient:
         if start < 0:
             raise ValueError("start cannot be negative.")
 
-        # Escape special characters in the quoted search phrase.
-        escaped_topic = (
-            topic.strip()
-            .replace("\\", "\\\\")
-            .replace('"', '\\"')
-        )
+        # Keep explicitly quoted phrases together and search separate keywords independently.
+        terms = re.findall(r'"([^"]+)"|([^"\s]+)', topic)
+        clauses = [f"all:{json.dumps(phrase or word, ensure_ascii=False)}" for phrase, word in terms]
+        query = " AND ".join(clauses) or f"all:{json.dumps(topic.strip(), ensure_ascii=False)}"
 
         params = {
-            "search_query": f'all:"{escaped_topic}"',
+            "search_query": query,
             "start": start,
             "max_results": max_results,
             "sortBy": "relevance",

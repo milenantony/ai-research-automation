@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from uuid import UUID
 
 from app.models.research_gap_analysis import ResearchGapAnalysis
@@ -16,6 +16,7 @@ def build_report(
     analysis: ResearchGapAnalysis | None,
     papers: list[ResearchPaper],
     saved_insights: Sequence[ResearchPaperInsights] = (),
+    *, omissions: Mapping[UUID, str] | None = None,
 ) -> str:
     gaps = analysis.gaps if analysis is not None else []
     approved = [gap for gap in gaps if gap.get("review_status") == "approved"]
@@ -135,6 +136,15 @@ def build_report(
         lines[-1] += (
             " The gaps are reviewed proposals, not proof of absence in the wider literature."
         )
+    if omissions:
+        omitted_ids = [paper_id for paper_id in omissions if paper_id not in citation_numbers]
+        if omitted_ids:
+            lines.extend(["", "## Papers omitted from this report", "",
+                          "This is a partial report. The following selected papers were omitted.", ""])
+            for paper_id in omitted_ids:
+                paper = papers_by_id.get(paper_id)
+                title = paper.title if paper is not None else str(paper_id)
+                lines.append(f"- **{_inline(title)}** — {_inline(omissions[paper_id])}")
     return "\n".join(lines)
 
 

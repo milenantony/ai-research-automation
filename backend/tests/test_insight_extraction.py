@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -119,3 +120,49 @@ def test_pdf_ligature_match_keeps_original_source_quote():
     insight, = extract_insights("Fine-tuning", [passage], llm)
     assert insight.evidence_quote == "model was ﬁne-tuned"
     assert insight.evidence_quote in passage.passage_text
+
+
+
+@pytest.mark.parametrize("valid_abstract_quote", [True, False])
+@pytest.mark.parametrize("pdf_empty", [False, True])
+def test_agent_checks_abstract_when_pdf_produces_no_verified_citations(monkeypatch, valid_abstract_quote, pdf_empty):
+    from app.services import insight_extraction as extraction
+
+    pdf = RetrievedPassage(
+        job_id=uuid4(), paper_id=uuid4(), passage_text="We used graph convolutions.",
+        title="Traffic Forecasting", source="arxiv", external_id="1234", paper_url=None,
+        doi=None, cosine_distance=0.0, page_number=3, pdf_url="https://arxiv.org/pdf/1234",
+    )
+    abstract = replace(pdf, passage_text="We forecast road traffic speed.", page_number=None, pdf_url=None)
+    retrieval = Mock()
+    retrieval.retrieve.side_effect = [[pdf], [abstract]]
+    monkeypatch.setattr(extraction, "GeminiEmbeddingProvider", Mock())
+    monkeypatch.setattr(extraction, "PassageRetrieval", Mock(return_value=retrieval))
+    llm = Mock()
+    generated = {
+        "category": "methodology", "claim": "The method forecasts traffic speed.",
+        "paper_id": str(pdf.paper_id), "passage_number": 1,
+        "evidence_quote": "Our models beat every benchmark.",
+    }
+    wrong = json.dumps({"insights": [generated]})
+    checked = json.dumps({"insights": [{**generated, "evidence_quote": "forecast road traffic speed"}]})
+    pdf_output = [json.dumps({"insights": []})] if pdf_empty else [wrong, wrong]
+    llm.generate.side_effect = pdf_output + ([checked] if valid_abstract_quote else [wrong, wrong])
+    monkeypatch.setattr(extraction, "LLMService", Mock(return_value=llm))
+    db = Mock()
+
+    if valid_abstract_quote:
+        sources, [insight] = extraction.InsightExtractionAgent().run(
+            db, pdf.job_id, "Traffic forecasting", [pdf.paper_id],
+        )
+        assert sources == [abstract]
+        assert insight.evidence_quote == "forecast road traffic speed"
+        assert insight.page_number is None
+        assert insight.source_page_url is None
+    else:
+        with pytest.raises(extraction.InsightCitationError):
+            extraction.InsightExtractionAgent().run(db, pdf.job_id, "Traffic forecasting", [pdf.paper_id])
+
+    retrieval.retrieve.assert_called_with(
+        pdf.job_id, [pdf.paper_id], "Traffic forecasting", limit=5, abstracts_only=True,
+    )

@@ -24,8 +24,11 @@ class TopicRefinementAgent:
                 "as proposals for the user to review. Do not invent studies or findings. "
                 "Return only a JSON object with research_question (up to 500 characters), "
                 "keywords (1 to 8 items, up to 80 characters each), search_phrases "
-                "(1 to 5 standalone queries for arXiv or Semantic Scholar, up to 500 characters each), "
-                "and scope (up to 800 characters describing the proposed boundaries)."
+                "(1 to 5 keyword queries, up to 500 characters each), and scope "
+                "(up to 800 characters describing proposed boundaries). "
+                "Put the broadest query first with 2 to 4 indexed academic keywords. "
+                "Avoid quotes, questions, Boolean operators, and scope restrictions in the first phrase. "
+                "Use narrower terms in alternate phrases."
             ),
         )
 

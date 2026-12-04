@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 class PaperRetrievalError(RuntimeError):
     """All paper retrieval providers failed."""
 
+    def __init__(self, message: str, provider_errors: tuple[Exception, ...] = ()):
+        super().__init__(message)
+        self.provider_errors = provider_errors
+
 
 class PaperRetrievalService:
     def __init__(
@@ -64,7 +68,7 @@ class PaperRetrievalService:
         )
 
         papers = []
-        failures = []
+        failures: list[Exception] = []
 
 
         for provider, result in zip(
@@ -80,7 +84,7 @@ class PaperRetrievalService:
                     provider,
                     result,
                 )
-                failures.append(provider)
+                failures.append(result)
                 continue
 
             if isinstance(result, BaseException):
@@ -89,7 +93,7 @@ class PaperRetrievalService:
             papers.extend(result)
 
         if len(failures) == 2:
-           raise PaperRetrievalError("All paper retrieval providers failed.")
+            raise PaperRetrievalError("All paper retrieval providers failed.", tuple(failures))
         return papers
     async def search_and_save(
         self,

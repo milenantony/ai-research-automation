@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import AccountForm from './AccountForm.jsx'
+import ResearchGuide from './ResearchGuide.jsx'
 import './App.css'
 
 const markdownComponents = {
@@ -18,9 +19,12 @@ const markdownComponents = {
     )
   },
   table: ({ children }) => (
-    <div className="markdown-table">
-      <table>{children}</table>
-    </div>
+    <>
+      <p className="markdown-table-hint">Scroll to see all columns.</p>
+      <div className="markdown-table" tabIndex={0} role="region" aria-label="Report table">
+        <table>{children}</table>
+      </div>
+    </>
   ),
 }
 
@@ -105,6 +109,10 @@ function PaperInsights({ jobId, paperId }) {
 }
 
 const workflowStages = {
+  refine_topic: 'Refining the topic',
+  review_topic: 'Review the suggested topic',
+  discovery: 'Finding papers',
+  select_papers: 'Choose papers to analyze',
   insights: 'Extracting paper insights',
   summary: 'Preparing research summary',
   gaps: 'Analyzing research gaps',
@@ -114,6 +122,7 @@ const workflowStages = {
 
 const workflowStatusLabels = {
   pending: 'Pending',
+  omitted: 'Omitted',
   queued: 'Queued',
   running: 'In progress',
   paused: 'Awaiting review',
@@ -121,11 +130,65 @@ const workflowStatusLabels = {
   failed: 'Failed',
 }
 
-function WorkflowPanel({ workflow, papers, canStart, busy, error, onStart }) {
+function RefinementFields({ refinement, onChange }) {
+  return (
+    <div className="refinement-fields">
+      <div className="refinement-field refinement-field-wide">
+        <label htmlFor="refined-question">Suggested question</label>
+        <input id="refined-question" maxLength={500} value={refinement.research_question}
+          onChange={(event) => onChange({ ...refinement, research_question: event.target.value })} />
+      </div>
+      <div className="refinement-field">
+        <label htmlFor="refined-terms">Suggested search terms</label>
+        <input id="refined-terms" maxLength={500} value={refinement.search_terms}
+          onChange={(event) => onChange({ ...refinement, search_terms: event.target.value })} />
+      </div>
+      <div className="refinement-field">
+        <label htmlFor="refined-phrase">Alternate search phrases</label>
+        <select id="refined-phrase" value="" onChange={(event) => onChange({
+          ...refinement, search_terms: event.target.value,
+        })}>
+          <option value="" disabled>Choose a suggestion</option>
+          {refinement.search_phrases.map((phrase, index) => (
+            <option key={index} value={phrase}>{phrase}</option>
+          ))}
+        </select>
+      </div>
+      <p className="refinement-field-wide">
+        <strong>Suggested keywords</strong> {refinement.keywords.join(', ')}
+      </p>
+      <div className="refinement-field refinement-field-wide">
+        <label htmlFor="refined-scope">Proposed scope</label>
+        <textarea id="refined-scope" rows={3} maxLength={800} value={refinement.scope}
+          onChange={(event) => onChange({ ...refinement, scope: event.target.value })} />
+      </div>
+    </div>
+  )
+}
+
+function GuidedTopicReview({ suggestions, busy, onApprove }) {
+  const [draft, setDraft] = useState(() => ({ ...suggestions, search_terms: suggestions.search_phrases[0] }))
+  return (
+    <div className="topic-refinement">
+      <h3>Review suggested refinement</h3>
+      <RefinementFields refinement={draft} onChange={setDraft} />
+      <div className="paper-selection-actions">
+        <button type="button" disabled={busy || draft.research_question.trim().length < 5}
+          onClick={() => onApprove(draft)}>
+          Approve topic and find papers
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function WorkflowPanel({ workflow, papers, canStart, busy, error, onStart, onApprove, onContinuePartial }) {
   const active = ['running', 'queued'].includes(workflow?.status)
-  const resume = workflow && workflow.status !== 'completed'
+  const choosing = workflow?.stage === 'select_papers'
+  const reviewing = workflow?.stage === 'review_topic'
+  const resume = workflow && workflow.status !== 'completed' && !choosing
   const titles = new Map(papers.map((paper) => [paper.id, paper.title]))
-  const label = workflow?.status === 'paused' ? 'Continue to report' :
+  const label = choosing ? 'Analyze selected papers' : workflow?.status === 'paused' ? 'Continue to report' :
     active ? 'Resume if interrupted' : resume ? 'Resume workflow' : 'Run research workflow'
 
   return (
@@ -143,14 +206,33 @@ function WorkflowPanel({ workflow, papers, canStart, busy, error, onStart }) {
             </p>
           ) : <p>Select papers to generate insights, a summary, and a report draft.</p>}
         </div>
-        <button type="button" disabled={busy || (!resume && !canStart)} onClick={() => onStart(Boolean(resume))}>
-          {label}
-        </button>
+        {!reviewing && (
+          <button type="button" disabled={busy || (!resume && !canStart)} onClick={() => onStart(Boolean(resume))}>
+            {label}
+          </button>
+        )}
       </div>
       {workflow && (
         <>
-          {workflow.status === 'paused' && <p>Approve or reject each proposed gap below, then continue.</p>}
-          <details>
+          {workflow.stage === 'review_gaps' && workflow.status === 'paused' && (
+            <p>Approve or reject each proposed gap below, then continue.</p>
+          )}
+          {reviewing && workflow.topic_suggestions && (
+            <GuidedTopicReview suggestions={workflow.topic_suggestions} busy={busy} onApprove={onApprove} />
+          )}
+          {choosing && <p>Select the papers you want to include, then start the analysis.</p>}
+          {workflow.can_continue_partial && (
+            <div className="workflow-note">
+              <p>You can retry unfinished papers or continue with papers that have verified insights.</p>
+              <button type="button" disabled={busy} onClick={onContinuePartial}>
+                Continue with verified evidence
+              </button>
+            </div>
+          )}
+          {workflow.paper_tasks.some((task) => task.status === 'omitted') && (
+            <p className="workflow-note" role="status">This workflow uses partial evidence. See Paper progress for omitted papers.</p>
+          )}
+          {workflow.paper_tasks.length > 0 && <details>
             <summary>Paper progress</summary>
             <ul className="workflow-paper-list">
               {workflow.paper_tasks.map((task) => (
@@ -166,11 +248,86 @@ function WorkflowPanel({ workflow, papers, canStart, busy, error, onStart }) {
                 </li>
               ))}
             </ul>
-          </details>
+          </details>}
         </>
       )}
       {(error || workflow?.error) && <p role="alert" className="error">{error || workflow.error}</p>}
     </section>
+  )
+}
+
+function JobSettings({ job, onUpdate, onDelete }) {
+  const [topic, setTopic] = useState(job.topic)
+  const [scope, setScope] = useState(job.research_scope ?? '')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const changed = topic.trim() !== job.topic || scope.trim() !== (job.research_scope ?? '')
+
+  async function changeJob(method) {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await fetch(`/research-jobs/${job.id}`, {
+        method,
+        ...(method === 'PUT' ? {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic: topic.trim(), research_scope: scope.trim() || null }),
+        } : {}),
+      })
+      if (!response.ok) {
+        const result = await response.json().catch(() => null)
+        throw new Error(typeof result?.detail === 'string' ? result.detail : 'Could not update this job.')
+      }
+      if (method === 'DELETE') {
+        onDelete()
+      } else {
+        const updated = await response.json()
+        setTopic(updated.topic)
+        setScope(updated.research_scope ?? '')
+        onUpdate(updated)
+        setMessage('Research job updated.')
+      }
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className="job-settings">
+      <summary>Manage research job</summary>
+      <form onSubmit={(event) => { event.preventDefault(); changeJob('PUT') }}>
+        <label htmlFor="edit-job-question">Research question</label>
+        <input id="edit-job-question" value={topic} minLength={5} maxLength={500} required
+          onChange={(event) => setTopic(event.target.value)} />
+        <label htmlFor="edit-job-scope">Research scope (optional)</label>
+        <textarea id="edit-job-scope" value={scope} maxLength={800} rows={2}
+          onChange={(event) => setScope(event.target.value)} />
+        <p className="search-terms-help">For a different question after analysis, create a new job so each report stays tied to its evidence.</p>
+        <div className="paper-selection-actions">
+          <button type="submit" disabled={busy || !changed || topic.trim().length < 5}>Save job details</button>
+          {!confirmDelete && <button type="button" className="secondary-action" disabled={busy}
+            onClick={() => setConfirmDelete(true)}>Delete research job</button>}
+        </div>
+      </form>
+      {confirmDelete && (
+        <div className="job-delete-confirm">
+          <p>Delete this job and its saved results permanently?</p>
+          <div className="paper-selection-actions">
+            <button type="button" className="delete-job-button" disabled={busy}
+              onClick={() => changeJob('DELETE')}>Delete permanently</button>
+            <button type="button" className="secondary-action" disabled={busy}
+              onClick={() => setConfirmDelete(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {message && <p role="status">{message}</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+    </details>
   )
 }
 
@@ -225,6 +382,9 @@ function ReportReview({ jobId }) {
           {review.note && <p>Reviewer feedback: {review.note}</p>}
           {review.status === 'pending_review' && (
             <>
+              <p className="review-explainer">
+                Approve to mark this draft reviewed. Request revisions to save feedback for the next draft.
+              </p>
               <label htmlFor="report-review-note">Revision notes</label>
               <textarea id="report-review-note" value={note} maxLength={2000} rows={2}
                 onChange={(event) => setNote(event.target.value)} />
@@ -237,7 +397,7 @@ function ReportReview({ jobId }) {
             </>
           )}
           {review.status === 'revision_requested' && (
-            <p>Return to the research job to update the evidence and generate a revised draft.</p>
+            <p>Your feedback is saved. Return to the research job, update the source selection, insights, or gap decisions as needed, then generate a new draft. PaperX keeps your note for the next review.</p>
           )}
         </>
       )}
@@ -340,13 +500,35 @@ function App() {
     }
   }
 
-  return <WorkspaceApp key={account?.id ?? 'guest'} account={account}
-    sessionLoading={sessionLoading} sessionError={sessionError}
-    onSignIn={(nextAccount) => {
-      setSessionError('')
-      setAccount(nextAccount)
-    }}
-    onSignOut={signOut} />
+  return (
+    <>
+      <WorkspaceApp key={account?.id ?? 'guest'} account={account}
+        sessionLoading={sessionLoading} sessionError={sessionError}
+        onSignIn={(nextAccount) => {
+          setSessionError('')
+          setAccount(nextAccount)
+        }}
+        onSignOut={signOut} />
+      <footer className="home-footer">
+        <div className="home-section-inner footer-inner">
+          <div className="footer-about">
+            <a className="brand" href="#home"><span className="brand-mark" aria-hidden="true">X</span>PaperX</a>
+            <p>Find academic papers, check the quotes behind saved insights, and compare sources in a cited research report.</p>
+          </div>
+          <nav className="footer-links" aria-labelledby="footer-explore">
+            <h2 id="footer-explore">Explore PaperX</h2>
+            <a href="#home">Home</a>
+            <a href="#/guide">How it works</a>
+            <a href="#/workspace">Research workspace</a>
+          </nav>
+          <div className="footer-tip">
+            <h2>Save a report as PDF</h2>
+            <p>Open a saved report, choose <strong>Save report as PDF</strong>, and select <strong>Save as PDF</strong> in the browser print dialog.</p>
+          </div>
+        </div>
+      </footer>
+    </>
+  )
 }
 
 function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignOut }) {
@@ -364,6 +546,7 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
     (!activeStatusFilter || job.status === activeStatusFilter) &&
     job.topic.toLowerCase().includes(jobFilter.trim().toLowerCase()),
   )
+  const currentJobPage = Math.min(jobPage, Math.max(1, Math.ceil(visibleJobs.length / itemsPerPage)))
   const [topic, setTopic] = useState('')
   const [newSearchTerms, setNewSearchTerms] = useState('')
   const [researchScope, setResearchScope] = useState('')
@@ -373,6 +556,7 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
   const [workflowSnapshot, setWorkflowSnapshot] = useState(null)
   const [workflowRefresh, setWorkflowRefresh] = useState(0)
   const [workflowError, setWorkflowError] = useState('')
+  const [workflowLoadError, setWorkflowLoadError] = useState(null)
   const [workflowSubmitting, setWorkflowSubmitting] = useState(false)
   const [searchTermsDraft, setSearchTermsDraft] = useState(null)
   const [savingSearchTermsJob, setSavingSearchTermsJob] = useState(null)
@@ -385,6 +569,7 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
   const [summaryByJob, setSummaryByJob] = useState({})
   const [searchingJob, setSearchingJob] = useState(null)
   const [emptySearchByJob, setEmptySearchByJob] = useState({})
+  const [broadenedSearchJob, setBroadenedSearchJob] = useState(null)
   const [analyzingJob, setAnalyzingJob] = useState(null)
   const [checkingPdf, setCheckingPdf] = useState(null)
   const [analysisByJob, setAnalysisByJob] = useState({})
@@ -393,7 +578,7 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
   const [route, setRoute] = useState(() => window.location.hash)
   const [savedJobLoad, setSavedJobLoad] = useState(null)
   const [savedJobRetry, setSavedJobRetry] = useState(0)
-  const jobRoute = /^#\/workspace\/jobs\/([^/]+)(\/report)?$/.exec(route)
+  const jobRoute = /^#\/workspace\/jobs\/([^/]+)(\/report)?\/?$/.exec(route)
   const activeJobId = jobRoute?.[1]
   const viewingReport = Boolean(jobRoute?.[2])
   const activeJob = jobs.find((job) => String(job.id) === activeJobId)
@@ -440,10 +625,17 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
         const workflow = await fetchJobData(savedJobId, 'workflow', 'Could not load workflow status.', signal)
         if (signal.aborted) return
         setWorkflowSnapshot({ jobId: savedJobId, workflow })
-        setWorkflowError('')
         const status = workflow?.status
         if (status === 'queued' || status === 'running') {
           timer = setTimeout(pollWorkflow, 1500)
+        } else if (workflow?.stage === 'select_papers') {
+          const [papers, job] = await Promise.all([
+            fetchAllPages(`/research-jobs/${savedJobId}/papers`, 'Could not load discovered papers.', signal),
+            fetch(`/research-jobs/${savedJobId}`, { signal }).then((response) => response.ok ? response.json() : null),
+          ])
+          if (signal.aborted) return
+          setPapersByJob((previous) => ({ ...previous, [savedJobId]: papers }))
+          if (job) setJobStatus(savedJobId, job.status)
         } else if (status && status !== lastStatus && ['paused', 'completed'].includes(status)) {
           const [summaries, analyses, report] = await Promise.all([
             fetchJobData(savedJobId, 'summaries', 'Could not load summaries.', signal),
@@ -458,11 +650,13 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
         }
         lastStatus = status
       } catch (failure) {
-        if (!signal.aborted && lastStatus) {
-          setWorkflowError(failure.message)
-          if (['queued', 'running'].includes(lastStatus)) timer = setTimeout(pollWorkflow, 3000)
+        if (!signal.aborted) {
+          setWorkflowLoadError({ jobId: savedJobId, message: failure.message })
+          timer = setTimeout(pollWorkflow, 3000)
         }
+        return
       }
+      setWorkflowLoadError(null)
     }
 
     pollWorkflow()
@@ -477,7 +671,8 @@ function WorkspaceApp({ account, sessionLoading, sessionError, onSignIn, onSignO
       const hash = window.location.hash
       setRoute(hash)
       setPaperPage(1)
-      if (!hash || hash === '#' || hash.startsWith('#/workspace')) window.scrollTo(0, 0)
+      setWorkflowError('')
+      if (!hash || hash === '#' || hash === '#home' || hash === '#/guide' || hash.startsWith('#/workspace')) window.scrollTo(0, 0)
     }
 
     window.addEventListener('hashchange', handleRouteChange)
@@ -542,13 +737,13 @@ useEffect(() => {
     setRefinement(null)
   }
 
-  async function startOrResumeWorkflow(jobId, resume) {
+  async function submitWorkflow(jobId, action = '') {
     setWorkflowSubmitting(true)
     setWorkflowError('')
     try {
-      const response = await fetch(`/research-jobs/${jobId}/workflow${resume ? ':resume' : ''}`, {
+      const response = await fetch(`/research-jobs/${jobId}/workflow${action}`, {
         method: 'POST',
-        ...(resume ? {} : {
+        ...(action ? {} : {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ paper_ids: selectedPapersByJob[jobId] || [] }),
         }),
@@ -558,6 +753,56 @@ useEffect(() => {
         throw new Error(typeof workflow.detail === 'string' ? workflow.detail : 'Could not start the workflow.')
       }
       setWorkflowSnapshot({ jobId, workflow })
+      setWorkflowRefresh((previous) => previous + 1)
+    } catch (failure) {
+      setWorkflowError(failure.message)
+    } finally {
+      setWorkflowSubmitting(false)
+    }
+  }
+
+  async function startGuidedWorkflow() {
+    setSaving(true)
+    setError('')
+    try {
+      const response = await fetch('/research-jobs/workflow:start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic: topic.trim() }),
+      })
+      const job = await response.json()
+      if (!response.ok) throw new Error(typeof job.detail === 'string' ? job.detail : 'Could not start the guided workflow.')
+      setJobs((previous) => [job, ...previous])
+      setTopic('')
+      setNewSearchTerms('')
+      setResearchScope('')
+      setRefinement(null)
+      setRefinementError('')
+      setJobPage(1)
+      window.location.hash = `#/workspace/jobs/${job.id}`
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function approveGuidedTopic(jobId, draft) {
+    setWorkflowSubmitting(true)
+    setWorkflowError('')
+    try {
+      const response = await fetch(`/research-jobs/${jobId}/workflow:approve-topic`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: draft.research_question.trim(),
+          search_terms: draft.search_terms.trim() || null,
+          research_scope: draft.scope.trim() || null,
+        }),
+      })
+      const job = await response.json()
+      if (!response.ok) throw new Error(typeof job.detail === 'string' ? job.detail : 'Could not approve the topic.')
+      setJobs((previous) => previous.map((item) => item.id === jobId ? job : item))
       setWorkflowRefresh((previous) => previous + 1)
     } catch (failure) {
       setWorkflowError(failure.message)
@@ -782,6 +1027,7 @@ useEffect(() => {
   }
   async function saveSearchTerms(job, searchTerms) {
     setSavingSearchTermsJob(job.id)
+    setBroadenedSearchJob(null)
     setError('')
     setEmptySearchByJob((previous) => ({ ...previous, [job.id]: false }))
 
@@ -807,6 +1053,7 @@ useEffect(() => {
 
   async function searchPapers(jobId) {
   setSearchingJob(jobId)
+  setBroadenedSearchJob(null)
   setError('')
   setEmptySearchByJob((previous) => ({ ...previous, [jobId]: false }))
 
@@ -814,7 +1061,7 @@ useEffect(() => {
     const response = await fetch(`/research-jobs/${jobId}/papers:search`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ max_results: 5, refine_query: false }),
+      body: JSON.stringify({ max_results: 5, broaden_if_empty: true }),
     })
 
     const jobResponse = await fetch('/research-jobs/' + jobId).catch(() => null)
@@ -831,6 +1078,7 @@ useEffect(() => {
     const results = await response.json()
     await refreshJobPapers(jobId)
     setEmptySearchByJob((previous) => ({ ...previous, [jobId]: results.length === 0 }))
+    if (results.length && response.headers.get('X-PaperX-Search-Retried') === 'true') setBroadenedSearchJob(jobId)
   } catch (err) {
     setError(err.message)
   } finally {
@@ -838,13 +1086,15 @@ useEffect(() => {
   }
 }
 
-if (!route.startsWith('#/workspace')) {
+if (route === '#/guide') return <ResearchGuide />
+
+if (route !== '#/workspace' && route !== '#/workspace/' && !jobRoute) {
   return (
     <main className="home" id="home">
       <header className="home-nav">
         <span className="brand"><span className="brand-mark" aria-hidden="true">X</span>PaperX</span>
         <nav aria-label="Homepage">
-          <a href="#workflow">How it works</a>
+          <a href="#/guide">How it works</a>
           <a href="#features">Features</a>
         </nav>
         <a className="home-action home-action-secondary" href="#/workspace">Open workspace</a>
@@ -852,12 +1102,11 @@ if (!route.startsWith('#/workspace')) {
 
       <section className="home-hero">
         <div>
-          <p className="eyebrow">AI research workspace</p>
           <h1>From research question to cited report.</h1>
           <p>Discover papers, save insights with verified quotes, and compare methods across sources in a report you can export as PDF.</p>
           <div className="home-hero-actions">
             <a className="home-action" href="#/workspace">Start researching <span aria-hidden="true">↗</span></a>
-            <a href="#workflow">See how it works</a>
+            <a href="#/guide">See how it works</a>
           </div>
         </div>
         <img className="home-image" src={import.meta.env.BASE_URL + 'paperx-research-desk.webp'}
@@ -868,23 +1117,22 @@ if (!route.startsWith('#/workspace')) {
         <div className="home-section-inner">
           <h2>How it works</h2>
           <ol className="step-grid">
-            <li>
-              <h3>Set your research question</h3>
-              <p>Create a job with a question and optional paper search terms. Edit those terms to broaden or narrow discovery while keeping the same question.</p>
-            </li>
             <li id="discover-papers">
-              <h3>Find papers and save insights</h3>
-              <p>Search arXiv and Semantic Scholar, read abstracts, and check available PDFs. Open Paper insights to generate or retry evidence for a single paper.</p>
+              <h3>Ask a question</h3>
+              <p>Choose a topic and use keywords to find papers.</p>
             </li>
             <li id="review-gaps">
-              <h3>Summarize and review gaps</h3>
-              <p>Select papers for an abstract-based summary. Analyze potential research gaps, inspect the supporting evidence, and approve or reject each proposal.</p>
+              <h3>Review the evidence</h3>
+              <p>Read the papers and check the quotes behind the findings.</p>
             </li>
             <li id="export-report">
-              <h3>Compare and export</h3>
-              <p>Generate a report with a literature review, methods comparison, and approved gaps. Open the saved report and choose Save report as PDF.</p>
+              <h3>Save a cited report</h3>
+              <p>Compare methods and export your report as a PDF.</p>
             </li>
           </ol>
+          <div className="home-steps-link">
+            <a className="home-action home-action-secondary" href="#/guide">Read the full guide</a>
+          </div>
         </div>
       </section>
 
@@ -917,41 +1165,6 @@ if (!route.startsWith('#/workspace')) {
           </details>
         </div>
       </section>
-
-      <footer className="home-footer">
-        <div className="home-section-inner">
-          <div className="home-footer-grid">
-            <div>
-              <a className="brand" href="#home"><span className="brand-mark" aria-hidden="true">X</span>PaperX</a>
-              <p>A workspace for academic paper discovery, evidence review, and cited reports.</p>
-            </div>
-            <nav aria-labelledby="footer-explore">
-              <h2 id="footer-explore">Explore PaperX</h2>
-              <ul>
-                <li><a href="#/workspace">Research workspace</a></li>
-                <li><a href="#workflow">How it works</a></li>
-                <li><a href="#features">Features and FAQ</a></li>
-              </ul>
-            </nav>
-            <nav aria-labelledby="footer-guide">
-              <h2 id="footer-guide">Research guide</h2>
-              <ul>
-                <li><a href="#discover-papers">Find and select papers</a></li>
-                <li><a href="#review-gaps">Review research gaps</a></li>
-                <li><a href="#export-report">Export a report</a></li>
-              </ul>
-            </nav>
-            <div>
-              <h2>Saving as PDF</h2>
-              <p>In a generated report, select <strong>Save report as PDF</strong>, then choose <strong>Save as PDF</strong> in your browser’s print dialog.</p>
-            </div>
-          </div>
-          <div className="home-footer-bottom">
-            <p>Reports link to cited PDF pages when full text is available.</p>
-            <a href="#home">Back to top <span aria-hidden="true">↑</span></a>
-          </div>
-        </div>
-      </footer>
     </main>
   )
 }
@@ -960,7 +1173,10 @@ if (!route.startsWith('#/workspace')) {
       <main className="app">
         <header className="header">
           <span className="brand"><span className="brand-mark" aria-hidden="true">X</span>PaperX</span>
-          <a className="workspace-home-link" href="#">Home</a>
+          <nav className="workspace-help-nav" aria-label="Help and home">
+            <a className="workspace-home-link" href="#">Home</a>
+            <a className="workspace-home-link" href="#/guide">Guide</a>
+          </nav>
         </header>
         {sessionError && <p role="alert">{sessionError}</p>}
         {sessionLoading ? <p role="status">Checking your session…</p> : <AccountForm onSignIn={onSignIn} />}
@@ -972,14 +1188,16 @@ if (!route.startsWith('#/workspace')) {
     <main className="app">
       <header className="header">
         <span className="brand"><span className="brand-mark" aria-hidden="true">X</span>PaperX</span>
-        <a className="workspace-home-link" href="#">Home</a>
+        <nav className="workspace-help-nav" aria-label="Help and home">
+            <a className="workspace-home-link" href="#">Home</a>
+            <a className="workspace-home-link" href="#/guide">Guide</a>
+          </nav>
         <button className="workspace-sign-out" type="button" onClick={onSignOut}>Sign out</button>
       </header>
       {sessionError && <p role="alert">{sessionError}</p>}
 
       {!activeJobId && <><section className="intro">
-        <p className="eyebrow">YOUR RESEARCH, ORGANIZED</p>
-        <h1>Start with a question.</h1>
+        <h1>Research workspace</h1>
         <p>Create a research job to begin discovering papers and building your report.</p>
       </section>
 
@@ -1011,48 +1229,18 @@ if (!route.startsWith('#/workspace')) {
             </div>
           </div>
           <div className="paper-selection-actions">
-            <button disabled={saving} type="submit">
-              {saving ? 'Creating…' : 'Create job'}
-            </button>
+            <button className="secondary-action" disabled={saving} type="submit">Create job</button>
             <button className="secondary-action" type="button" disabled={saving || refining || topic.trim().length < 2} onClick={refineTopic}>
               {refining ? 'Refining…' : 'Refine topic'}
             </button>
+            <button className="primary-action" type="button" disabled={saving || refining || topic.trim().length < 2}
+              onClick={startGuidedWorkflow}>Start guided workflow</button>
           </div>
           {refinementError && <p role="alert" className="error">{refinementError}</p>}
           {refinement && (
             <div className="topic-refinement">
               <h3>Review suggested refinement</h3>
-              <div className="refinement-fields">
-                <div className="refinement-field refinement-field-wide">
-                  <label htmlFor="refined-question">Suggested question</label>
-                  <input id="refined-question" maxLength={500} value={refinement.research_question}
-                    onChange={(event) => setRefinement({ ...refinement, research_question: event.target.value })} />
-                </div>
-                <div className="refinement-field">
-                  <label htmlFor="refined-terms">Suggested search terms</label>
-                  <input id="refined-terms" maxLength={500} value={refinement.search_terms}
-                    onChange={(event) => setRefinement({ ...refinement, search_terms: event.target.value })} />
-                </div>
-                <div className="refinement-field">
-                  <label htmlFor="refined-phrase">Alternate search phrases</label>
-                  <select id="refined-phrase" value="" onChange={(event) => setRefinement({
-                    ...refinement, search_terms: event.target.value,
-                  })}>
-                    <option value="" disabled>Choose a suggestion</option>
-                    {refinement.search_phrases.map((phrase, index) => (
-                      <option key={index} value={phrase}>{phrase}</option>
-                    ))}
-                  </select>
-                </div>
-                <p className="refinement-field-wide">
-                  <strong>Suggested keywords</strong> {refinement.keywords.join(', ')}
-                </p>
-                <div className="refinement-field refinement-field-wide">
-                  <label htmlFor="refined-scope">Proposed scope</label>
-                  <textarea id="refined-scope" rows={3} maxLength={800} value={refinement.scope}
-                    onChange={(event) => setRefinement({ ...refinement, scope: event.target.value })} />
-                </div>
-              </div>
+              <RefinementFields refinement={refinement} onChange={setRefinement} />
               <div className="paper-selection-actions">
                 <button type="button" disabled={refinement.research_question.trim().length < 5}
                   onClick={acceptRefinement}>Use suggestions</button>
@@ -1117,7 +1305,7 @@ if (!route.startsWith('#/workspace')) {
                 </div>
               </div>
               <ul className="library-list">
-                {pageItems(visibleJobs, jobPage).map((job) => (
+                {pageItems(visibleJobs, currentJobPage).map((job) => (
                   <li key={job.id}>
                     <a href={`#/workspace/jobs/${job.id}`} title={job.topic}>
                       <span className="library-entry-status" data-status={job.status}>{jobStatusLabel(job)}</span>
@@ -1127,7 +1315,7 @@ if (!route.startsWith('#/workspace')) {
                   </li>
                 ))}
               </ul>
-              <ListPagination page={jobPage} count={visibleJobs.length} onChange={setJobPage} label="Research jobs pages" />
+              <ListPagination page={currentJobPage} count={visibleJobs.length} onChange={setJobPage} label="Research jobs pages" />
               {visibleJobs.length === 0 && <p className="library-empty" role="status">No matching jobs.</p>}
             </nav>}
             {activeJob && <ul className="job-list">
@@ -1135,16 +1323,27 @@ if (!route.startsWith('#/workspace')) {
               const savedTerms = job.search_terms ?? ''
               const draft = searchTermsDraft?.jobId === job.id ? searchTermsDraft.value : savedTerms
               const hasUnsavedTerms = draft.trim() !== savedTerms
+              const workflow = workflowSnapshot?.jobId === job.id ? workflowSnapshot.workflow : null
+              const discoveryPending = ['refine_topic', 'review_topic', 'discovery'].includes(workflow?.stage)
               const savingTerms = savingSearchTermsJob !== null
               const searching = searchingJob !== null
 
               return <li className="job" key={job.id}>
                 <header className="job-masthead">
                   <span className="status" data-status={job.status}>{jobStatusLabel(job)}</span>
-                  <h3>{job.topic}</h3>
+                  <h1>{job.topic}</h1>
                   {job.research_scope && <p className="search-terms-help">{job.research_scope}</p>}
                 </header>
-                {!viewingReport && <form className="create-form job-search-form" onSubmit={(event) => {
+                {!viewingReport && (
+                  <JobSettings job={job}
+                    onUpdate={(updated) => setJobs((previous) => previous.map((item) => item.id === updated.id ? updated : item))}
+                    onDelete={() => {
+                      setJobs((previous) => previous.filter((item) => item.id !== job.id))
+                      setJobPage(1)
+                      window.location.hash = '#/workspace'
+                    }} />
+                )}
+                {!viewingReport && !discoveryPending && <form className="create-form job-search-form" onSubmit={(event) => {
                   event.preventDefault()
                   if (hasUnsavedTerms && !savingTerms && !searching) {
                     saveSearchTerms(job, draft.trim())
@@ -1178,7 +1377,12 @@ if (!route.startsWith('#/workspace')) {
                   </p>
                 </form>}
                 <div role="status">
-                  {emptySearchByJob[job.id] && 'No papers found. Try different paper search terms.'}
+                  {emptySearchByJob[job.id] && (
+                    <p className="search-terms-help">No papers found. Try two or three key terms, like <strong>solar irradiance forecasting</strong>, or search by a known paper title.</p>
+                  )}
+                  {broadenedSearchJob === job.id && (
+                    <p className="search-terms-help">Papers found using a shorter version of your search terms.</p>
+                  )}
                 </div>
                 {loadingSavedJob && <p className="job-load-status" role="status">Loading saved research…</p>}
                 {savedJobError && (
@@ -1196,10 +1400,12 @@ if (!route.startsWith('#/workspace')) {
                   <div className="papers">
                     {viewingReport ? (reportByJob[job.id] ? (
                       <section className="summary printable-report saved-report">
-                        <h4>Research report</h4>
-                        <button type="button" onClick={() => window.print()}>
-                          Save report as PDF
-                        </button>
+                        <div className="report-toolbar">
+                          <h4>Research report</h4>
+                          <button type="button" onClick={() => window.print()}>
+                            Save report as PDF
+                          </button>
+                        </div>
                         <ReportReview key={reportByJob[job.id]} jobId={job.id} />
                         <ResearchMarkdown>
                           {reportByJob[job.id].replace(/\r?\n(?=\[\d+\] )/g, '\n\n')}
@@ -1214,12 +1420,14 @@ if (!route.startsWith('#/workspace')) {
                           )}
                         </div>
                         <WorkflowPanel
-                          workflow={workflowSnapshot?.jobId === job.id ? workflowSnapshot.workflow : null}
+                          workflow={workflow}
                           papers={papersByJob[job.id]}
                           canStart={Boolean(selectedPapersByJob[job.id]?.length)}
                           busy={workflowSubmitting}
-                          error={workflowError}
-                          onStart={(resume) => startOrResumeWorkflow(job.id, resume)}
+                          error={workflowError || (workflowLoadError?.jobId === job.id ? workflowLoadError.message : null)}
+                          onStart={(resume) => submitWorkflow(job.id, resume ? ':resume' : '')}
+                          onContinuePartial={() => submitWorkflow(job.id, ':continue-partial')}
+                          onApprove={(draft) => approveGuidedTopic(job.id, draft)}
                         />
                         <div className="paper-selection-actions">
                           <button

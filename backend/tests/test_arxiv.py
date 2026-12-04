@@ -174,3 +174,14 @@ def test_search_handles_invalid_xml():
         asyncio.run(
             client.search("Machine Learning")
         )
+
+
+
+@pytest.mark.asyncio
+async def test_arxiv_search_separates_keywords_and_keeps_quoted_phrases():
+    def handler(request):
+        assert request.url.params["search_query"] == 'all:"solar irradiance" AND all:"ground" AND all:"stations"'
+        return httpx.Response(200, text='<feed xmlns="http://www.w3.org/2005/Atom"></feed>')
+
+    client = ArxivClient(transport=httpx.MockTransport(handler))
+    assert await client.search('"solar irradiance" ground stations') == []

@@ -42,6 +42,7 @@ class ResearchJobCreate(BaseModel):
 
 
 class ResearchJobUpdate(BaseModel):
+    research_scope: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)] | None = None
     topic: str = Field(
         min_length=5,
         max_length=500,
@@ -79,6 +80,7 @@ class SavedResearchSummaryResponse(ResearchSummaryResponse):
     created_at: datetime
 
 class PaperSearchRequest(BaseModel):
+    broaden_if_empty: bool = False
     max_results: int = Field(
         default=10,
         ge=1,

@@ -17,6 +17,7 @@ from app.services.insight_extraction import (
     CitedInsight,
     passage_storage_available,
     InsightExtractionAgent,
+    InsightCitationError,
 )
 from app.services.llm_exceptions import LLMConfigurationError, LLMProviderError
 from app.services.passage_retrieval import RetrievedPassage
@@ -71,6 +72,13 @@ def _extract_insights(
     except LLMConfigurationError as exc:
         db.rollback()
         raise HTTPException(503, "Insight extraction provider is not configured") from exc
+    except InsightCitationError as exc:
+        db.rollback()
+        logger.warning("Could not verify insight quotes for job %s", job_id)
+        raise HTTPException(
+            502,
+            "PaperX could not verify the source quotes. Retry this paper or use another source.",
+        ) from exc
     except LLMProviderError as exc:
         db.rollback()
         logger.warning("Insight extraction provider failed for job %s: %s", job_id, exc)

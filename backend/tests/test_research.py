@@ -483,3 +483,26 @@ def test_generate_summary_unexpected_error(client, monkeypatch):
 
     assert response.status_code == 502
     assert response.json()["detail"] == "Failed to generate research summary"
+
+
+
+def test_question_edit_preserves_saved_report_but_scope_can_change(client, db_session):
+    from uuid import UUID
+
+    from app.models.research_job import ResearchJob
+
+    original_topic = "How do solar forecasts compare?"
+    created = client.post("/research-jobs", json={"topic": original_topic})
+    assert created.status_code == 201, created.text
+    job_id = created.json()["id"]
+    record = db_session.get(ResearchJob, UUID(job_id))
+    record.report_markdown = "# Saved solar report"
+    db_session.commit()
+
+    path = f"/research-jobs/{job_id}"
+    changed = client.put(path, json={"topic": "Which wind forecasts work best?"})
+    assert changed.status_code == 409, changed.text
+    assert client.get(f"{path}/reports/latest").json()["report"] == "# Saved solar report"
+    scope = client.put(path, json={"topic": original_topic, "research_scope": "Compare ground-station benchmarks."})
+    assert scope.status_code == 200, scope.text
+    assert scope.json()["research_scope"] == "Compare ground-station benchmarks."

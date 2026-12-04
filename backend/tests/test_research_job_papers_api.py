@@ -639,3 +639,24 @@ def test_reviewed_summary_uses_selected_papers_in_order(client, db_session, monk
     )
     assert rejected.status_code == 400, rejected.text
     assert len(prompts) == 1
+
+
+def test_search_can_broaden_once_without_changing_saved_terms(client, monkeypatch):
+    terms = "solar irradiance forecasting rural mountain stations"
+    paper = ArxivPaper(
+        external_id="2601.00002", title="Solar irradiance study", abstract="Forecasts measured at stations.",
+        authors=[], published_date=None, paper_url="https://arxiv.org/abs/2601.00002", pdf_url=None, doi=None,
+    )
+    arxiv_search = AsyncMock(side_effect=[[], [paper]])
+    monkeypatch.setattr(ArxivClient, "search", arxiv_search)
+    monkeypatch.setattr(SemanticScholarClient, "search", AsyncMock(return_value=[]))
+    job = client.post("/research-jobs", json={"topic": "How do solar forecasts compare?", "search_terms": terms})
+    assert job.status_code == 201, job.text
+    path = f"/research-jobs/{job.json()['id']}"
+
+    result = client.post(f"{path}/papers:search", json={"broaden_if_empty": True})
+    assert result.status_code == 200, result.text
+    assert result.headers["X-PaperX-Search-Retried"] == "true"
+    assert [call.args[0] for call in arxiv_search.await_args_list] == [terms, "solar irradiance forecasting"]
+    assert [paper["title"] for paper in result.json()] == ["Solar irradiance study"]
+    assert client.get(path).json()["search_terms"] == terms

@@ -85,7 +85,29 @@ class InsightExtractionAgent:
         retrieval.ingest(job_id, paper_ids)
         passages = retrieval.retrieve(job_id, paper_ids, topic, limit=limit)
         db.commit()
-        return passages, extract_insights(topic, passages, LLMService()) if passages else []
+        if not passages:
+            return [], []
+
+        llm = LLMService()
+        pdf_available = any(passage.page_number is not None for passage in passages)
+        citation_failure = None
+        try:
+            insights = extract_insights(topic, passages, llm)
+        except InsightCitationError as exc:
+            if not pdf_available:
+                raise
+            citation_failure = exc
+        else:
+            if insights or not pdf_available:
+                return passages, insights
+
+        abstracts = retrieval.retrieve(job_id, paper_ids, topic, limit=limit, abstracts_only=True)
+        db.commit()
+        if abstracts and (insights := extract_insights(topic, abstracts, llm)):
+            return abstracts, insights
+        if citation_failure is not None:
+            raise citation_failure
+        return passages, []
 
 
 def retrieve_and_extract_insights(
@@ -155,7 +177,8 @@ Passages: {evidence}
     correction = (
         "A citation in the previous response did not match the supplied passage. "
         "Copy a short exact substring, preserving whitespace and punctuation, "
-        "and verify its passage number and paper UUID. Return one supported insight if possible."
+        "and verify its passage number and paper UUID. Do not paraphrase or combine fragments. "
+        "Return one supported insight if possible, or an empty array if none can be quoted exactly."
     )
     for retry_instruction in ("", correction):
         raw = llm.generate(f"{prompt}\n{retry_instruction}" if retry_instruction else prompt).strip()

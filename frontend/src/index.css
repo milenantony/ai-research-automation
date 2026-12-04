@@ -1,4 +1,8 @@
 :root {
+  --paperx-font: "Roboto Variable", Roboto, sans-serif;
+  --paperx-font-condensed: "Roboto Condensed Variable", "Roboto Condensed", var(--paperx-font);
+  --paperx-font-heading: "Roboto Slab Variable", "Roboto Slab", Georgia, serif;
+  --paperx-font-interface: system-ui, sans-serif;
   --paperx-ink: #14213d;
   --paperx-action: #4a4e69;
   --paperx-steel: #8e9aaf;
@@ -12,6 +16,12 @@
   --paperx-mist: #ecf8f8;
   --paperx-blush: #efd3d7;
 }
+
+body { font-family: var(--paperx-font); }
+
+:where(h1, h2, h3, h4, h5, h6) { font-family: var(--paperx-font-heading); }
+
+button, input, select, textarea { font-family: inherit; }
 
 @media screen {
   body { color: var(--paperx-ink); }
@@ -37,8 +47,8 @@
 
 .brand {
   font-size: 1.5rem;
-  font-weight: 800;
-  letter-spacing: -0.05em;
+  font-weight: 900;
+  letter-spacing: -0.035em;
 }
 
 .header-label,

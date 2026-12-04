@@ -189,7 +189,8 @@ class PassageRetrieval:
         return changed
 
     def retrieve(
-        self, job_id: UUID, paper_ids: Iterable[UUID], query: str, *, limit: int = 5
+        self, job_id: UUID, paper_ids: Iterable[UUID], query: str, *, limit: int = 5,
+        abstracts_only: bool = False,
     ) -> list[RetrievedPassage]:
         if not query.strip():
             raise ValueError("Passage query cannot be empty")
@@ -210,7 +211,7 @@ class PassageRetrieval:
                 ORDER BY cosine_distance, passage.paper_id
                 LIMIT :limit
         """
-        if self._pdf_storage_available():
+        if not abstracts_only and self._pdf_storage_available():
             query_sql = """
                 WITH pdf_hits AS (
                     SELECT indexed.*
