@@ -258,6 +258,10 @@ def test_gap_analysis_rejects_paper_from_another_job(
 def test_gap_analysis_cannot_cite_paper_without_abstract(
     client, db_session, monkeypatch
 ):
+    # This test exercises the abstract-only gap analysis path.
+    monkeypatch.setattr(
+        "app.api.routes.research.passage_storage_available", lambda db: False
+    )
     job = client.post(
         "/research-jobs", json={"topic": "Solar forecasting"}
     )

@@ -1,135 +1,104 @@
 # PaperX
 
-PaperX helps you find academic papers, summarize their abstracts, and identify questions for further research. You can review suggested research gaps against quotes from the papers, then export a report with citations as a PDF.
+PaperX helps researchers discover academic papers, review evidence for research gaps, and generate cited PDF reports.
 
 ## Features
 
-- **Research workspace** — Sign in to create and revisit saved research jobs.
-- **Guided and manual research** — Refine a topic with Gemini, edit suggested search terms, and run individual steps or follow a guided workflow. Retry unfinished papers or continue with verified results.
-- **Paper discovery** — Search arXiv and Semantic Scholar and select which papers to save and analyze.
-- **Source retrieval** — Extract page-numbered passages from text-based PDFs and rank relevant passages with pgvector when enabled. Use abstracts when PDF text is unavailable.
-- **Summaries and insights** — Summarize selected papers' abstracts and extract structured insights from saved papers.
-- **Evidence review** — Review proposed research gaps, check verified quotes against the source, and approve or reject each gap. PDF evidence links to the cited page.
-- **Report generation and export** — Configure optional sections, generate a cited draft, approve it or request revisions, and save it as a PDF through the browser.
+- Search arXiv and Semantic Scholar.
+- Refine topics and summarize papers with Gemini.
+- Retrieve PDF passages using PostgreSQL and pgvector, with abstract fallback.
+- Review supporting quotes and approve or reject proposed gaps.
+- Save research jobs and export reports as PDFs.
 
-## How the project is organized
-
-- **Frontend (React)** is the workspace where you search for papers, review suggested gaps, and export reports.
-- **Backend (FastAPI)** searches arXiv and Semantic Scholar, extracts text from supported PDFs, and uses Gemini to summarize abstracts and suggest research gaps. It checks supporting quotes against the source text.
-- **Database (PostgreSQL with pgvector)** saves your research jobs, papers, and reports. It also helps the backend find relevant passages. The backend uses a paper's abstract when PDF text is unavailable.
+## Architecture
 
 ```mermaid
 flowchart LR
-    Researcher["Researcher"] --> UI["React workspace"]
-    UI -->|Browser print| Export["Report PDF"]
-    UI <-->|HTTP API| API
-
-    subgraph Backend["FastAPI backend"]
-        API["Account, research, and workflow routes"]
-        Workflow["Guided workflow and research services"]
-        Discovery["Paper discovery"]
-        Evidence["PDF ingestion, passage retrieval, and quote verification"]
-        Reports["Summary, gap analysis, and report generation"]
-
-        API --> Workflow
-        Workflow --> Discovery
-        Workflow --> Evidence
-        Workflow --> Reports
-        Evidence -->|Source passages and abstracts| Reports
-    end
-
-    Discovery -->|Search| Sources["arXiv and Semantic Scholar"]
-    Evidence -->|Fetch full text| PDF["Source PDFs"]
-    Workflow -->|Topic refinement and insights| Gemini["Gemini API"]
-    Reports -->|Summaries and gap suggestions| Gemini
-    Evidence -->|Passage embeddings| Gemini
-    API <-->|Accounts and jobs| DB[("PostgreSQL with optional pgvector")]
-    Workflow <-->|Workflow state and research results| DB
-    Evidence <-->|PDF text and passage vectors| DB
+    UI["React / Vite · Windows"] --> API["FastAPI · WSL Linux"]
+    API <--> DB[("PostgreSQL + pgvector · WSL")]
+    API <--> AI["Gemini API"]
+    API <--> Papers["arXiv / Semantic Scholar"]
+    API --> PDF["Source PDFs"]
 ```
 
-See the [system architecture](docs/architecture/system-architecture.md) for more detail.
+## Run without Docker
 
-## Run locally on Windows
+### Linux / WSL — backend and database
 
-Install Python 3.13, Node.js 24, and PostgreSQL with the pgvector extension available. Create a PostgreSQL database and obtain a Gemini API key. Run these commands in Windows CMD from the repository root.
+Use Python 3.13, PostgreSQL with pgvector, and uv. The commands below use the existing database `paperx_demo` on port `5433`. Adjust these values for your installation.
 
-### Backend
+On a fresh Ubuntu 26.04 installation, install PostgreSQL and pgvector with `sudo apt install postgresql postgresql-18-pgvector`, then start PostgreSQL with `sudo service postgresql start`. Check the port with `pg_lsclusters`. Install uv using its [installation guide](https://docs.astral.sh/uv/getting-started/installation/).
 
-```cmd
+From the repository root, create the Python environment and install dependencies once.
+
+```bash
 cd backend
-py -3.13 -m venv .venv
-.venv\Scripts\activate.bat
-python -m pip install -r requirements.txt
-copy .env.example .env
+uv python install 3.13
+uv venv --python 3.13 .venv-wsl
+source .venv-wsl/bin/activate
+uv pip install -r requirements.txt
 ```
 
-If `py` is unavailable, run the installed Python 3.13 executable with `-m venv .venv`.
+If uv is installed at `~/.local/bin/uv` and is not on your PATH, use that full path in the commands.
 
-Set `DATABASE_URL` and `GEMINI_API_KEY` in `backend/.env`. Set `GEMINI_MODEL` to a model available to your Gemini account. Keep credentials in the local environment file.
+Create `backend/.env` from `.env.example` if needed. Set your database password and Gemini credentials.
 
-```cmd
-set "PSYCOPG_IMPL=python"
+```env
+DATABASE_URL=postgresql+psycopg://paperx:YOUR_PASSWORD@127.0.0.1:5433/paperx_demo
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+GEMINI_MODEL=YOUR_AVAILABLE_MODEL
+```
+
+After creating the database and enabling the vector extension, run migrations and passage setup.
+
+```bash
 python -m alembic upgrade head
+psql -h 127.0.0.1 -p 5433 -U paperx -d paperx_demo -v ON_ERROR_STOP=1 -f sql/enable_passage_retrieval.sql
 ```
 
-Apply [the passage retrieval SQL](backend/sql/enable_passage_retrieval.sql) to the same database after migrations to enable semantic retrieval. Run it with a database role that can enable pgvector and create the passage tables. This example uses a local database named `ai_research`.
+Start the backend. In later sessions, activate the environment first.
 
-```cmd
-psql -h localhost -U YOUR_DB_USER -d ai_research -v ON_ERROR_STOP=1 -f sql\enable_passage_retrieval.sql
+```bash
+source .venv-wsl/bin/activate
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-If abstract retrieval was already enabled, rerun the same SQL after updating PaperX to enable PDF passage retrieval.
+### Windows — frontend
 
-On Windows, PostgreSQL with pgvector can also run in WSL while the API stays on Windows. Set the host and port in `DATABASE_URL` to the address reachable from Windows. If the application role cannot enable pgvector, have the PostgreSQL administrator run `CREATE EXTENSION vector` in the application database first, then apply the SQL script as the application role.
+From the repository root in PowerShell, run
 
-Start the API and leave the terminal running.
-
-```cmd
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-### Frontend
-
-Run these commands in a second CMD window from the repository root.
-
-```cmd
+```powershell
 cd frontend
+if (!(Test-Path .env.local)) { Copy-Item .env.example .env.local }
+notepad .env.local
+```
+
+Set the API address in `.env.local`.
+
+```env
+PAPERX_API_URL=http://127.0.0.1:8000
+```
+
+Then start Vite.
+
+```powershell
 npm ci
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Open [the local workspace](http://127.0.0.1:5173/#/workspace) and sign in.
+Open [PaperX](http://127.0.0.1:5173/#/workspace). Keep both terminals running.
 
-<details>
-<summary>Try the demo</summary>
+## Checks
 
-![PaperX report showing a reviewed research gap, supporting quote, and references](docs/images/paperx-report.png)
-
-This example uses a text-based PDF available from arXiv. [Attention Is All You Need (arXiv:1706.03762)](https://arxiv.org/abs/1706.03762)
-
-1. Create a research job titled **Attention Is All You Need** and choose **Find papers**. Select the arXiv result with that title.
-2. Choose **Check PDF** on the saved paper and wait for **Full text ready**. Run **Generate summary** and **Analyze research gaps** with that paper selected. Gap analysis uses the saved PDF passages, and the summary uses the abstract.
-3. Review a proposed gap with a **PDF page** citation. Open the link and check the quote on the cited page before choosing **Approve**. Gap wording and the cited page can vary between Gemini runs.
-4. Choose **Generate report**. Reload the job and confirm the saved report still shows the approved gap and its page link. Choose **Save report as PDF**, then select **Save as PDF** in the browser print dialog. The exported PDF includes the quote and a clickable link to the cited page.
-
-If the discovery providers are unavailable, copy the job UUID from the browser address and run this command from `backend` using the same `DATABASE_URL` as the API. Then reload the job and continue at step 2.
-
-```cmd
-python -m scripts.seed_pdf_demo YOUR_JOB_UUID
+```bash
+# From backend with the environment active and a test database configured
+python -m pytest -q
 ```
 
-If the PDF has no usable text, PaperX shows **PDF text unavailable** and uses the abstract when available. Choose **Retry PDF** to check the source again. PaperX reuses saved passages while the source URL stays the same. Choose **Refresh PDF** when a publisher has replaced the document at the same URL. Reports can also be generated when no gaps were identified or approved.
+```powershell
+# From frontend
+npm run lint
+npm run build
+```
 
-</details>
-
-<details>
-<summary>Run the checks</summary>
-
-For backend tests, create `backend/.env.test` with a `DATABASE_URL` for a dedicated test database. From `backend`, with the virtual environment active, run `python -m pytest -q`. To run the optional pgvector integration test, provision passage storage in the test database and set `PAPERX_TEST_PGVECTOR=1`.
-
-To reproduce PDF ingestion, fallback, and retry with controlled inputs, run `python -m pytest -q tests/test_pdf_ingestion.py` from `backend`. With pgvector enabled, `python -m pytest -q tests/test_passage_retrieval.py tests/test_insight_extraction.py` checks ranking, exact quote verification, and saved report citations.
-
-From `frontend`, use `npm run lint` and `npm run build`. The [passage retrieval workflow](.github/workflows/passage-retrieval.yml) generates a test report and verifies that its exact page link survives reload and PDF export.
-
-</details>
+For Docker deployment, see the [split deployment guide](docs/linux-backend-windows-frontend.md).
